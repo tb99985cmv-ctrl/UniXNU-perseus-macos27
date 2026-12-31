@@ -20,22 +20,25 @@ clang = record['arguments'][0]
 bindir = Path(clang).parent
 
 
-def find_tool(name, xcrun_name):
-    cands = [bindir / name, Path(shutil.which(name)) if shutil.which(name) else None]
-    for c in cands:
-        if c and c.is_file():
-            return str(c)
-    try:
-        out = subprocess.check_output(['xcrun', '-f', xcrun_name], text=True, stderr=subprocess.DEVNULL).strip()
-        if out and Path(out).is_file():
-            return out
-    except Exception:
-        pass
-    return name
+def find_tool(names):
+    for name in names:
+        cands = [bindir / name]
+        if shutil.which(name):
+            cands.append(Path(shutil.which(name)))
+        for c in cands:
+            if c and c.is_file():
+                return str(c)
+        try:
+            out = subprocess.check_output(['xcrun', '-f', name], text=True, stderr=subprocess.DEVNULL).strip()
+            if out and Path(out).is_file():
+                return out
+        except Exception:
+            pass
+    raise SystemExit('tool not found among: ' + ', '.join(names) + ' in ' + str(bindir))
 
 
-ar = find_tool('llvm-ar', 'llvm-ar')
-nm = find_tool('llvm-nm', 'llvm-nm')
+ar = find_tool(['llvm-ar', 'ar'])
+nm = find_tool(['llvm-nm', 'nm'])
 out = ROOT / '.cache' / f'qcom-usb-build-{uuid.uuid4().hex[:12]}'
 cmd = [
     sys.executable, str(MODULE / 'scripts/build.py'),
@@ -53,7 +56,12 @@ env['PATH'] = str(bindir) + os.pathsep + env.get('PATH', '')
 res = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True)
 print(res.stdout)
 if res.returncode != 0:
-    print('usbdebug build.py FAILED stderr:', res.stderr[-4000:])
+    print('=== build.py stdout ===\n' + res.stdout[-30000:], flush=True)
+    print('=== build.py stderr ===\n' + res.stderr[-30000:], flush=True)
+    for lp in sorted(out.glob('*.log')):
+        txt = lp.read_text(errors='ignore')
+        if txt.strip():
+            print(f'=== unit log {lp.name} ({len(txt)}B) ===\n' + txt[-30000:], flush=True)
     sys.exit(res.returncode)
 
 built = out / 'libQcomXnuUsbDebug.a'

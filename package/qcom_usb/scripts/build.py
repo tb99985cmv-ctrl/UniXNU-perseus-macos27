@@ -122,18 +122,25 @@ def main():
     before = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
     objects = []
     try:
+        failed_units = []
         for unit in UNITS:
             obj = out / (Path(unit).stem + '.o')
-            # T140: a .cpp unit must be compiled as C++ (-xc++ -std=gnu++2b) and
-            # needs the fakeroot's usr/include for sys/_symbol_aliasing.h; both
-            # live in compile_flags() behind its cpp argument, so pass it here or
-            # the .cpp is silently compiled as C ("unknown type name 'class'").
             unit_flags, _ = compile_flags(record, cpp=unit.endswith('.cpp'))
             command = unit_flags + defines + ['-Wno-switch-default', '-Wno-everything', '-c', str(ROOT / unit), '-o', str(obj)]
             report['commands'].append(command)
-            with (out / (obj.stem + '.log')).open('wb') as log:
-                subprocess.run(command, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, check=True)
-            objects.append(str(obj))
+            log_path = out / (obj.stem + '.log')
+            with log_path.open('wb') as log:
+                cp = subprocess.run(command, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, check=False)
+            if cp.returncode != 0:
+                failed_units.append(unit)
+            else:
+                objects.append(str(obj))
+        if failed_units:
+            for unit in failed_units:
+                stem = Path(unit).stem
+                print(f'=== COMPILE FAILED UNIT {unit} ({stem}.log) ===', flush=True)
+                print((out / (stem + '.log')).read_text(errors='ignore')[-30000:], flush=True)
+            raise RuntimeError('units failed to compile: ' + ', '.join(failed_units))
         for name, digest in before.items():
             if hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != digest:
                 raise RuntimeError('source changed during build: ' + name)
@@ -146,7 +153,7 @@ def main():
             return {line.split()[-1] for line in lines if line.strip() and not line.endswith(':')}
         defined = symbols('--defined-only')
         external = symbols('--undefined-only') - defined
-        allowed = {'_PE_halt_restart', '_PE_parse_boot_argn', '_PE_boot_args', '_cpu_number', '_master_cpu',
+        allowed = {'_PE_halt_restart', '_PE_parse_boot_argn', '_PE_boot_args', '_cpu_number', '_boot_cpu_id', '_master_cpu',
                    '_ml_io_map', '_ml_static_vtop', '___stack_chk_guard', '___stack_chk_fail',
                    '_bzero', '_memcpy', '_memset', '_memmove',
                    '_mmu_kvtop', '_phystokv', '_ml_io_unmap',
@@ -197,13 +204,13 @@ def main():
                    '_kdp_register_send_receive', '_kdp_register_link',
                    '_kdp_set_ip_and_mac_addresses', '_kdp_en_send_pkt', '_z_crc32'}
         if external - allowed:
-            raise RuntimeError('unexpected XNU imports: ' + str(sorted(external - allowed)))
+            raise RuntimeError('unexpected XNU imports: ' + str(sorted(external - allowed)) + ' ALL_EXTERNAL=' + str(sorted(external)))
         required = {'_qcom_usb_debug_' + s for s in
                     ('init', 'write', 'putc', 'poll', 'panic_prepare', 'panic_drain', 'stop', 'get_status',
                      'control_start', 'control_take_reboot', 'control_arm_reboot',
                      'control_reboot_failed', 'wait_drained', 'register_screenshot', 'register_framebuffer')}
         if not required <= defined:
-            raise RuntimeError('missing public API exports')
+            raise RuntimeError('missing public API exports: ' + str(sorted(required - defined)))
         # The native adapter must never select the historical identity path,
         # unless the selected profile explicitly opts into the audited identity
         # lease (QUD_DMA_PREFER_IDENTITY=1: the bootloader already routes the
