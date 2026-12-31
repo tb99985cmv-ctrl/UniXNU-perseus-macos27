@@ -25,7 +25,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: perseus-macos-build-${{ github.ref }}
+  group: perseus-macos-build-${{ github.run_id }}-${{ github.run_attempt }}
   cancel-in-progress: false
 
 env:
@@ -39,9 +39,13 @@ defaults:
 
 jobs:
   build:
-    name: perseus-macos-27.3-swpac
-    runs-on: macos-26
+    name: perseus-macos-27.3-swpac-${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ["macos-26", "macos-26-intel"]
     env:
       TARGET_ID: perseus-macos-27.3
       OS_FLAG: macos-27
@@ -206,7 +210,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: perseus-macos-27.3-swpac-${{ github.run_attempt }}
+          name: perseus-macos-27.3-swpac-${{ matrix.runner }}
           path: ${{ runner.temp }}/artifacts-perseus-macos-27.3
           if-no-files-found: error
           retention-days: 14

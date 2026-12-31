@@ -1,0 +1,186 @@
+name: Perseus Linux Prebuilt-Toolchain SW-PAC Kernel Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      enable_swpac_tier1:
+        description: "Run Tier 1 static PAC rewriter on kernel.macho"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perseus-linux-build-${{ github.run_id }}-${{ github.run_attempt }}
+  cancel-in-progress: false
+
+env:
+  OS_FLAG: macos-27
+  OS_PROFILE: macos-27.3-26C5035r
+  DEFCONFIG: perseus_macos_defconfig
+  UNIXNU_TOOLCHAIN: /opt/unixnu-linux
+  LD_LIBRARY_PATH: /opt/unixnu-linux/CommandLineTools/usr/libdispatch/lib
+  TC_URL: https://github.com/tb99985cmv-ctrl/UniXNU-perseus-macos27/releases/download/toolchain-prebuilt-v1/unixnu-linux-toolchain.tar.gz
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: perseus-linux-ubuntu-24.04-swpac
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Checkout perseus device repo
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: Install UniXNU Linux host packages and prebuilt toolchain
+        run: |
+          set -euo pipefail
+          python3 -m pip install --break-system-packages pbxproj || sudo python3 -m pip install --break-system-packages pbxproj
+
+          curl -fL --retry 3 -o "$RUNNER_TEMP/toolchain.tar.gz" "$TC_URL"
+          sudo mkdir -p /opt/unixnu-linux
+          sudo tar -xzf "$RUNNER_TEMP/toolchain.tar.gz" -C /opt
+          ls -la /opt/unixnu-linux
+
+          # Clone UniXNU upstream first so we use its official scripts/linux/setup-toolchain.py verbatim
+          mkdir -p unixnu-deps
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/UniXNU/UniXNU.git unixnu-deps/UniXNU
+          git -C unixnu-deps/UniXNU rev-parse HEAD | tee "$RUNNER_TEMP/unixnu-upstream-sha.txt"
+
+          sudo -E env LD_LIBRARY_PATH="$LD_LIBRARY_PATH" python3 - <<'PYSETUP'
+          import importlib.util, subprocess
+          from pathlib import Path
+          spec = importlib.util.spec_from_file_location('st', 'unixnu-deps/UniXNU/scripts/linux/setup-toolchain.py')
+          m = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(m)
+          for cmd in m.package_commands('apt'):
+              print('+', cmd, flush=True)
+              subprocess.run(cmd, check=True)
+          host = m.host_tools(None)
+          p = Path('/opt/unixnu-linux')
+          clt, xct = p / 'CommandLineTools/usr', p / 'XcodeDefault.xctoolchain/usr'
+          include = p / 'CommandLineTools/SDKs/MacOSX.sdk/usr/include'
+          m.shims(clt, xct, p / 'llvm/bin/clang')
+          m.host_cc(clt, include, host)
+          print('Official UniXNU Linux shims and host_cc installed OK')
+          PYSETUP
+
+          sudo ldconfig
+          if command -v llvm-objcopy >/dev/null 2>&1; then
+            sudo ln -sf "$(command -v llvm-objcopy)" /usr/local/bin/llvm-objcopy
+          else
+            OBJ=$(find /usr/lib/llvm-* -name llvm-objcopy -type f | sort -V | tail -1)
+            [ -n "$OBJ" ] && sudo ln -sf "$OBJ" /usr/local/bin/llvm-objcopy
+          fi
+
+          # Smoke test all core prebuilt tools natively on Ubuntu 24.04 glibc
+          export LD_LIBRARY_PATH="$LD_LIBRARY_PATH"
+          /opt/unixnu-linux/llvm/bin/clang --version
+          /opt/unixnu-linux/CommandLineTools/usr/bin/ld -v || true
+          ls -la /opt/unixnu-linux/CommandLineTools/usr/libexec/migcom /opt/unixnu-linux/XcodeDefault.xctoolchain/usr/bin/iig /usr/bin/xcrun /usr/bin/unifdef
+          dtc --version
+
+      - name: Defconfig, fetch OS sources, and assemble source tree
+        id: prepare
+        run: |
+          set -euo pipefail
+          UNIXNU_DIR="$PWD/unixnu-deps/UniXNU"
+          DEVICE_DIR="$PWD/device"
+          OUT_DIR="$PWD/out"
+          mkdir -p "$OUT_DIR"
+          OS_ARGS=(--os "$OS_FLAG")
+
+          cd "$UNIXNU_DIR"
+          ./unixnu defconfig "$DEFCONFIG" -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+          ./unixnu status --json -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" | tee "$RUNNER_TEMP/status-linux.json"
+          ./unixnu fetch -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+          ./unixnu ipsw info -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" || true
+          ./unixnu ipsw fetch -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+          ./unixnu tree -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+
+          # Make linux_env honor arm64e macOS target triple and ptrauth flags from env (upstream default is plain arm64 iOS17).
+          python3 - <<'PYFIX'
+          from pathlib import Path
+          p = Path('scripts/unixnu/kernel.py')
+          s = p.read_text()
+          old1 = "'DARWIN_TRIPLE': 'arm64-apple-ios17.0',"
+          new1 = "'DARWIN_TRIPLE': os.environ.get('UNIXNU_LINUX_DARWIN_TRIPLE', 'arm64-apple-ios17.0'),"
+          old2 = "'CROSS_EXTRA_FLAGS': '-mllvm -disable-atexit-based-global-dtor-lowering',"
+          new2 = "'CROSS_EXTRA_FLAGS': os.environ.get('UNIXNU_LINUX_CROSS_EXTRA_FLAGS', '-mllvm -disable-atexit-based-global-dtor-lowering'),"
+          assert old1 in s and old2 in s, 'linux_env target strings not found'
+          s = s.replace(old1, new1, 1).replace(old2, new2, 1)
+          p.write_text(s)
+          print('Patched linux_env DARWIN_TRIPLE and CROSS_EXTRA_FLAGS to be env-overridable')
+          PYFIX
+
+          WORK_DIR="$(python3 -c "import json; d=json.load(open('$RUNNER_TEMP/status-linux.json')); print(d.get('work') or d.get('output') or '')")"
+          if [ -z "$WORK_DIR" ]; then
+            WORK_DIR="$OUT_DIR/perseus/$OS_PROFILE/${DEFCONFIG%_defconfig}"
+          fi
+          echo "work_dir=$WORK_DIR" >> "$GITHUB_OUTPUT"
+          echo "WORK_DIR=$WORK_DIR"
+
+      - name: Build XNU kernel on Linux (SW-PAC arm64e)
+        id: kernel
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          UNIXNU_LINUX_DARWIN_TRIPLE: arm64e-apple-ios27.0
+          UNIXNU_LINUX_CROSS_EXTRA_FLAGS: -fptrauth-function-pointer-type-discrimination -mllvm -disable-atexit-based-global-dtor-lowering -D__ARM_ARCH_8_2__=1 -D__ARM_ARCH_8_3__=1 -D__ARM_ARCH_8_4__=1 -D__ARM_ARCH_8_5__=1
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/unixnu-deps/UniXNU"
+          ./unixnu build kernel -D "$GITHUB_WORKSPACE/device" --out "$GITHUB_WORKSPACE/out" --os "$OS_FLAG" 2>&1 | tee "$RUNNER_TEMP/kernel-linux.log"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Run Tier 1 static ARM64e PAC rewriter
+        id: swpac_tier1
+        if: inputs.enable_swpac_tier1 == true && steps.kernel.outcome == 'success'
+        run: |
+          set -euo pipefail
+          WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
+          KERNEL_MACHO="$WORK_DIR/kernel/kernel.macho"
+          test -f "$KERNEL_MACHO"
+          OUT_MACHO="$WORK_DIR/kernel/kernel.swpac.macho"
+          python3 device/scripts/rewrite-arm64e-pac.py \
+            "$KERNEL_MACHO" \
+            --output "$OUT_MACHO" \
+            --allow-arm64 --verify --stats --json | tee "$RUNNER_TEMP/swpac-tier1-linux.json"
+          cp "$OUT_MACHO" "$KERNEL_MACHO"
+
+      - name: Stage logs and kernel
+        if: always()
+        run: |
+          set -uo pipefail
+          WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
+          [ -z "$WORK_DIR" ] && WORK_DIR="$PWD/out/perseus/$OS_PROFILE/${DEFCONFIG%_defconfig}"
+          STAGE="$RUNNER_TEMP/artifacts-linux"
+          mkdir -p "$STAGE/logs" "$STAGE/xnu-logs"
+          if [ -f "$WORK_DIR/kernel/kernel.macho" ]; then
+            cp "$WORK_DIR/kernel/kernel.macho" "$STAGE/kernel.macho"
+            (cd "$STAGE" && sha256sum kernel.macho > kernel.macho.sha256)
+          fi
+          cp "$RUNNER_TEMP/status-linux.json" "$STAGE/logs/" 2>/dev/null || true
+          cp "$RUNNER_TEMP/kernel-linux.log" "$STAGE/logs/" 2>/dev/null || true
+          cp "$RUNNER_TEMP/swpac-tier1-linux.json" "$STAGE/logs/" 2>/dev/null || true
+          cp -R "$WORK_DIR/logs/." "$STAGE/logs/" 2>/dev/null || true
+          cp "$WORK_DIR/xnu-logs/"* "$STAGE/xnu-logs/" 2>/dev/null || true
+          if [ -d "$WORK_DIR/tree/build/xnu/ios-obj" ]; then
+            find "$WORK_DIR/tree/build/xnu/ios-obj" -maxdepth 4 -name '*.log' -exec cp {} "$STAGE/xnu-logs/" \; 2>/dev/null || true
+          fi
+          ls -laR "$STAGE" > "$STAGE/stage-listing.txt" || true
+
+      - name: Upload Linux build artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perseus-linux-swpac-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/artifacts-linux
+          retention-days: 14
+          if-no-files-found: warn
