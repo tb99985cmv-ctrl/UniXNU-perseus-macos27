@@ -93,6 +93,19 @@ jobs:
           # Only install tiny bottle packages actually needed for XNU cross-compile on macOS (Xcode provides clang/linker).
           (brew install --only-bottle dtc unifdef || brew install dtc unifdef) || true
           (brew install --only-bottle lzfse || true) || true
+          # Ensure llvm-objcopy is on PATH for UFS archive --remove-section/__mod_init_func fixup (do not prepend full llvm bin to PATH).
+          if ! command -v llvm-objcopy >/dev/null 2>&1; then
+            if XOBJ="$(xcrun -f llvm-objcopy 2>/dev/null)" && [ -x "$XOBJ" ]; then
+              sudo ln -sf "$XOBJ" /usr/local/bin/llvm-objcopy || sudo ln -sf "$XOBJ" /opt/homebrew/bin/llvm-objcopy
+            else
+              brew install --only-bottle llvm || brew install llvm
+              LLVM_PREFIX="$(brew --prefix llvm)"
+              BINDIR="/usr/local/bin"; [ -d /opt/homebrew/bin ] && BINDIR="/opt/homebrew/bin"
+              sudo ln -sf "$LLVM_PREFIX/bin/llvm-objcopy" "$BINDIR/llvm-objcopy"
+            fi
+          fi
+          command -v llvm-objcopy
+          llvm-objcopy --version
           python3 -m pip install --user pbxproj
 
       - name: Clone UniXNU upstream (recursive submodules)
