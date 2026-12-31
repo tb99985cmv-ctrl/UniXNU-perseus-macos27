@@ -60,11 +60,6 @@ __attribute__((weak)) volatile u32 sheng_system_sleeping;
 __attribute__((weak)) _Bool sheng_sched_has_active_gpu_render(void) { return 0; }
 __attribute__((weak)) void sheng_pmgr_run(void) {}
 
-/* Upstream Lyon LinkStubs.c compatibility globals + BootRamoops.c empty poll hook.
-   Required when BOOT_PROGRESS=0 and full display/PMGR hooks are not linked. */
+/* Required when BOOT_PROGRESS=0 and display hooks are omitted (LinkStubs-only definitions). */
 volatile unsigned int native_external_display_active = 0;
 void boot_progress_poll(void) {}
-__attribute__((weak)) volatile unsigned int native_legacy_panel_off = 0;
-__attribute__((weak)) void (*arm64_platform_idle_enter_hook)(void) = 0;
-__attribute__((weak)) void (*arm64_platform_idle_resume_hook)(void) = 0;
-__attribute__((weak)) void (*arm64_platform_sleep_hook)(void) = 0;
