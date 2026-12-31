@@ -672,10 +672,30 @@ int dwc3_init(void *context, size_t context_bytes,
     }
     interrupts = (rd(d, DWC3_GHWPARAMS1) >> 15) & 63u;
     if (!interrupts || interrupts > 32) return -2;
+    /* Linux v6.12 dwc3_core_init() calls dwc3_phy_setup() BEFORE dwc3_core_soft_reset().
+     * SDM845 QUSB2 PHY is UTMI 8-bit (dwc3_hs_phy_setup) and SS PIPE (dwc3_ss_phy_setup),
+     * with snps,dis_enblslpm_quirk from sdm845.dtsi. Previously GUSB2PHYCFG/GUSB3PIPECTL
+     * were never configured after CSFTRST and SETEPCONFIG hung on CMDACT. */
+    {
+        uint32_t hw3 = rd(d, DWC3_GHWPARAMS3);
+        uint32_t g2 = rd(d, DWC3_GUSB2PHYCFG(0));
+        uint32_t g3 = rd(d, DWC3_GUSB3PIPECTL(0));
+        if (((hw3 >> 2) & 3u) != 2u) g2 &= ~(1u << 4); /* ULPI_UTMI clear unless ULPI-only */
+        g2 = (g2 & ~((1u << 3) | (0xfu << 10) | (1u << 6) | (1u << 8))) |
+             (9u << 10); /* PHYIF=UTMI_PHYIF_8_BIT(0), USBTRDTIM=USBTRDTIM_UTMI_8_BIT(9), SUSPHY=0, ENBLSLPM=0 */
+        g3 &= ~((1u << 27) | (1u << 17)); /* UX_EXIT_PX=0, SUSPHY=0 */
+        wr(d, DWC3_GUSB2PHYCFG(0), g2);
+        wr(d, DWC3_GUSB3PIPECTL(0), g3);
+    }
     wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
     if (wait_mask(d, DWC3_DSTS, DWC3_DSTS_DEVCTRLHLT, DWC3_DSTS_DEVCTRLHLT)) return -3;
     wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) | DWC3_DCTL_CSFTRST);
     if (wait_mask(d, DWC3_DCTL, DWC3_DCTL_CSFTRST, 0)) return -3;
+    /* Re-assert SUSPHY=0 / ENBLSLPM=0 after CSFTRST before any DEPCMD, and apply
+     * snps,parkmode-disable-ss-quirk (GUCTL1.PARKMODE_DISABLE_SS) per Linux dwc3_core_init. */
+    wr(d, DWC3_GUSB2PHYCFG(0), rd(d, DWC3_GUSB2PHYCFG(0)) & ~((1u << 6) | (1u << 8)));
+    wr(d, DWC3_GUSB3PIPECTL(0), rd(d, DWC3_GUSB3PIPECTL(0)) & ~((1u << 17) | (1u << 27)));
+    wr(d, 0x0c11cu, rd(d, 0x0c11cu) | (1u << 17)); /* DWC3_GUCTL1 = 0xc11c, PARKMODE_DISABLE_SS = BIT(17) */
     wr(d, DWC3_DEVTEN, 0); wr(d, DWC3_DALEPENA, 0);
     /* A previous USB owner may have left other interrupters and unacknowledged
      * event counts. Halt precedes replacing any event-DMA mapping. */

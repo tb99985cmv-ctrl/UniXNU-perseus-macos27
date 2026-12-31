@@ -279,7 +279,7 @@ int main(void)
     }
     descriptor_tests();
     assert(last_in_fifo == 2);
-    assert(regs[DWC3_GUSB2PHYCFG(0) / 4] == ((1u << 6) | (1u << 8)));
+    assert(regs[DWC3_GUSB2PHYCFG(0) / 4] == (9u << 10)); /* v7: UTMI 8-bit PHYIF=0/USBTRDTIM=9, SUSPHY=0, ENBLSLPM=0 */
     assert(dwc3_start(dev) == 0);
     assert(dwc3_queue(dev, "early log\n", 10) == 10);
     event(1u | (DWC3_DEVT_USBRST << 8));
@@ -425,7 +425,7 @@ int main(void)
     unsigned before_timeout = delays;
     assert(dwc3_init(context, sizeof(context), &platform, &identity, dma, dma_bus, sizeof(dma)) == -4);
     assert(delays == before_timeout + 10000 && regs[DWC3_DEVTEN / 4] == 0 && regs[DWC3_DALEPENA / 4] == 0);
-    assert(regs[DWC3_GUSB2PHYCFG(0) / 4] == ((1u << 6) | (1u << 8)));
+    assert(regs[DWC3_GUSB2PHYCFG(0) / 4] == (9u << 10)); /* v7: UTMI 8-bit PHYIF=0/USBTRDTIM=9, SUSPHY=0, ENBLSLPM=0 */
     puts("PASS: unknown core refuses before writes; stuck command exits within 10000 one-microsecond polls");
     dual_port_tests();
     return 0;
