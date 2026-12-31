@@ -211,6 +211,61 @@ if ARCH == 'arm64e':
         )
         assert old_store_write in ufs_text, 'build-pipa-ufs: native_ufs_store_write anchor not found in NativeUfs.cpp'
         ufs_text = ufs_text.replace(old_store_write, new_store_write, 1)
+    # Implement native_ufs_store_readv for NativeRamBlock's pipelined direct reads. RamBlock
+    # (StoreOps::readv) calls it whenever the weak import resolves, for reads longer than one
+    # 256 KiB stage whose changed-page run continues past the stage; the single UTRD slot here
+    # cannot pipeline, so the runs are read one after another through native_ufs_store_read,
+    # which re-checks every run against the store window. Absent this, a stub returning 0 (the
+    # old BootWatchdogPolicy compatibility stub) made every such read fail: APFS saw EIO
+    # (apfs_vnop_read retval 5) on the 1 MiB GPU-addon equality reads and on WindowServer's
+    # 311296-byte mmap cluster read of NativeAdrenoMetal, while writes and <=256 KiB reads worked.
+    if 'native_ufs_store_readv' not in ufs_text:
+        old_store_read = (
+            'extern "C" int native_ufs_store_read (uint64_t rel, uint32_t blocks, void *dst)\n'
+            '{\n'
+            '  if (!gStoreRegionBlocks || !dst || !blocks || rel >= gStoreRegionBlocks || blocks > gStoreRegionBlocks - rel) return 0;\n'
+            '  while (blocks) {\n'
+            '    uint32_t chunk = blocks > kDataMax / 4096 ? static_cast<uint32_t> (kDataMax / 4096) : blocks;\n'
+            '    if (hostRead4k (0, gStoreRegionFirst + rel, chunk, dst) != kIOReturnSuccess) return 0;\n'
+            '    dst = static_cast<uint8_t *> (dst) + chunk * 4096ULL;\n'
+            '    rel += chunk;\n'
+            '    blocks -= chunk;\n'
+            '  }\n'
+            '  return 1;\n'
+            '}\n'
+        )
+        new_store_read = old_store_read + (
+            '\n'
+            '// Several store runs at once (NativeRamBlock.cpp NativeUfsStoreRun layout). One UTRD slot\n'
+            '// cannot keep them in flight together, so read them in order; each run is bounds-checked\n'
+            '// by native_ufs_store_read exactly as a lone read would be.\n'
+            'struct NativeUfsStoreRun { uint64_t rel; uint32_t blocks; void *dst; };\n'
+            'extern "C" int native_ufs_store_readv (const NativeUfsStoreRun *runs, uint32_t count)\n'
+            '{\n'
+            '  if (!runs || !count) return 0;\n'
+            '  const uint32_t max_blocks = static_cast<uint32_t> (kDataMax / 4096);\n'
+            '  uint32_t index = 0;\n'
+            '  while (index < count) {\n'
+            '    uint64_t rel = runs[index].rel;\n'
+            '    uint32_t blocks = runs[index].blocks;\n'
+            '    uint8_t *dst = static_cast<uint8_t *> (runs[index].dst);\n'
+            '    if (!dst || !blocks) return 0;\n'
+            '    ++index;\n'
+            '    // Coalesce adjacent contiguous LBA + destination buffer runs up to kDataMax to cut UFS SCSI round-trips.\n'
+            '    while (index < count && runs[index].blocks && blocks <= max_blocks &&\n'
+            '           runs[index].blocks <= max_blocks - blocks &&\n'
+            '           runs[index].rel == rel + blocks &&\n'
+            '           static_cast<uint8_t *> (runs[index].dst) == dst + static_cast<uint64_t> (blocks) * 4096ULL) {\n'
+            '      blocks += runs[index].blocks;\n'
+            '      ++index;\n'
+            '    }\n'
+            '    if (!native_ufs_store_read (rel, blocks, dst)) return 0;\n'
+            '  }\n'
+            '  return 1;\n'
+            '}\n'
+        )
+        assert old_store_read in ufs_text, 'build-pipa-ufs: native_ufs_store_read anchor not found in NativeUfs.cpp'
+        ufs_text = ufs_text.replace(old_store_read, new_store_read, 1)
     ufs_compat_cpp = out / 'NativeUfs.cpp'
     ufs_compat_cpp.write_text(ufs_text)
 
