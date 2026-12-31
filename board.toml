@@ -51,6 +51,7 @@ kernel = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.u
 
 [payload]
 volume = "PERSEUSESP"
+dram_size = "0xf0000000"
 size_mib = 64
 kernel_args = [
   "debug=0x14e",
@@ -72,3 +73,26 @@ kernel_args = [
   "-no_slto_panic",
   "use_contiguous_hint=0",
 ]
+
+# macOS 27.3 ADT / DarwinBoot memory-window parameters (derived from upstream perseus board.toml and pipa macOS 27.3 os_overrides).
+[payload.adt]
+chip_id = "6050"
+owned_memory_size = "0xe0000000"
+owned_memory_excluded_ranges = 64
+loader_inputs = true
+owned_memory_outside_ranges = 64
+root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
+
+[adt.defaults.u32]
+# Required by macOS 27.3 watchdogd/AMFI (backs kern.hv_vmm_present; without it watchdogd SIGTRAPs and panics).
+sleep-disabled = 1
+vmm-present = 1
+"kern.maxvnodes" = 49152
+
+[adt.product.u32]
+"artwork-device-subtype" = 0
+"has-round-cornered-mac-display" = 0
+
+[adt.chosen.u32]
+# SDM845 has no Apple CTRR hardware; kernel text stays writable by hardware.
+kernel-ctrr-to-be-enabled = 0
