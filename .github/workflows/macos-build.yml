@@ -93,17 +93,14 @@ jobs:
           # Only install tiny bottle packages actually needed for XNU cross-compile on macOS (Xcode provides clang/linker).
           (brew install --only-bottle dtc unifdef || brew install dtc unifdef) || true
           (brew install --only-bottle lzfse || true) || true
-          # Ensure llvm-objcopy is on PATH for UFS archive --remove-section/__mod_init_func fixup (do not prepend full llvm bin to PATH).
-          if ! command -v llvm-objcopy >/dev/null 2>&1; then
-            if XOBJ="$(xcrun -f llvm-objcopy 2>/dev/null)" && [ -x "$XOBJ" ]; then
-              sudo ln -sf "$XOBJ" /usr/local/bin/llvm-objcopy || sudo ln -sf "$XOBJ" /opt/homebrew/bin/llvm-objcopy
-            else
-              brew install --only-bottle llvm || brew install llvm
-              LLVM_PREFIX="$(brew --prefix llvm)"
-              BINDIR="/usr/local/bin"; [ -d /opt/homebrew/bin ] && BINDIR="/opt/homebrew/bin"
-              sudo ln -sf "$LLVM_PREFIX/bin/llvm-objcopy" "$BINDIR/llvm-objcopy"
-            fi
-          fi
+          # Use prebuilt conda-forge llvm-objcopy 20 (osx-64) with bundled dylibs from our own Release (avoids slow source-only Homebrew llvm on Intel).
+          mkdir -p "$RUNNER_TEMP/llvm-oc"
+          curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/llvm-oc.tar.gz" \
+            https://github.com/tb99985cmv-ctrl/UniXNU-perseus-macos27/releases/download/toolchain-prebuilt-v1/llvm-objcopy-osx64.tar.gz
+          tar -xzf "$RUNNER_TEMP/llvm-oc.tar.gz" -C "$RUNNER_TEMP/llvm-oc"
+          xattr -cr "$RUNNER_TEMP/llvm-oc" || true
+          echo "$RUNNER_TEMP/llvm-oc/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/llvm-oc/bin:$PATH"
           command -v llvm-objcopy
           llvm-objcopy --version
           python3 -m pip install --user pbxproj
