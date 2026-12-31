@@ -152,8 +152,11 @@ def main():
             lines = subprocess.check_output([nm, mode, '--extern-only', str(archive)], text=True).splitlines()
             return {line.split()[-1] for line in lines if line.strip() and not line.endswith(':')}
         defined = symbols('--defined-only')
-        external = symbols('--undefined-only') - defined
+        external = {sym for sym in (symbols('--undefined-only') - defined) if not sym.startswith('l_')}
         allowed = {'_PE_halt_restart', '_PE_parse_boot_argn', '_PE_boot_args', '_cpu_number', '_boot_cpu_id', '_master_cpu',
+                   '_mach_assert_jump_key', '_ml_check_signed_state',
+                   '_ml_pac_safe_interrupts_disable', '_ml_pac_safe_interrupts_restore',
+                   '_ml_sign_thread_state',
                    '_ml_io_map', '_ml_static_vtop', '___stack_chk_guard', '___stack_chk_fail',
                    '_bzero', '_memcpy', '_memset', '_memmove',
                    '_mmu_kvtop', '_phystokv', '_ml_io_unmap',
