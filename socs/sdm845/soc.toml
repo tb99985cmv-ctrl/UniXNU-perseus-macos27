@@ -1,0 +1,8 @@
+schema_version = 2
+
+[soc]
+name = "SDM845"
+description = "Qualcomm Snapdragon 845 (4x Cortex-A55 + 4x Cortex-A75, 19.2 MHz counter, GICv3)"
+
+[components]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink"]

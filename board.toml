@@ -1,0 +1,74 @@
+# Xiaomi Mi MIX 3 (perseus, SDM845) board description for native macOS 27.3 SW-PAC port
+schema_version = 2
+
+[board]
+name = "perseus"
+soc = "SDM845"
+soc_source = "sdm845"
+os_profile = "macos-27.3-26C5035r"
+description = "Xiaomi Mi MIX 3 (perseus, SDM845) native macOS 27.3 Software PAC"
+kit = "perseus"
+
+[package]
+unixnu = "../unixnu-deps/UniXNU"
+
+[package.defconfig]
+"macos-27.3-26C5035r" = "perseus_macos_defconfig"
+
+[components]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "VerifiedRoot", "RamBlock"]
+
+[device_tree]
+source = "device:dts/perseus.dts"
+include_dirs = ["soc:dts"]
+
+[kernel]
+defconfig = "perseus_macos_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/sdm845.config", "os:configs/macos.config"]
+patch_series = [
+  "arch:patches/xnu/series",
+  "soc:patches/xnu-12377/series",
+  "os:patches/xnu/series",
+  "device:patches/xnu/series",
+  "device:patches/xnu-12377/series",
+]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "build-pipa-armcpu.py",
+  "build-libpthread-kernel.py",
+  "build-link-stubs.py",
+  "build-perseus-ufs.py",
+  "build-verified-root-key.py",
+  "build-perseus-swpac.py",
+]
+embedded_components = { ArmCpu = "build-pipa-armcpu.py", RamBlock = "build-perseus-ufs.py" }
+
+[kernel.prelink]
+tool = "kits/XnuPrelink/emit_prelink.py"
+kernel = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
+
+[payload]
+volume = "PERSEUSESP"
+size_mib = 64
+kernel_args = [
+  "debug=0x14e",
+  "serial=3",
+  "wdt=-1",
+  "sheng-disable-watchdogd=1",
+  "sw-pac=canonical",
+  "sw-pac-rewrite=1",
+  "cs-lazy=1",
+  "smp=1",
+  "cpus=8",
+  "timebase-hz=24000000",
+  "timebase-user=1",
+  "apfs-boot-shim=1",
+  "acm_fastsim=1",
+  "native-ufs-root=1",
+  "native-ufs-root-noverify=1",
+  "kt_fixed_zones=120",
+  "-no_slto_panic",
+  "use_contiguous_hint=0",
+]

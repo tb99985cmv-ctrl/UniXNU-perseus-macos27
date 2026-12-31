@@ -1,0 +1,16 @@
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -785,6 +785,12 @@
+ 	boot_progress_stage("original PMGR nub returned");
+ #endif
+ 
++	/* Perseus early Software PAC + source storage bring-up before IOKit time / VFS */
++	{
++		extern void perseus_swpac_boot_init(void);
++		perseus_swpac_boot_init();
++	}
++
+ 	/*
+ 	 * Initialize the calendar.
+ 	 */

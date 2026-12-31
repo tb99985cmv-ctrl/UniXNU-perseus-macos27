@@ -1,0 +1,211 @@
+name: Perseus macOS 27.3 SW-PAC Kernel Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      os_profile:
+        description: "Target OS profile for native macOS SW-PAC kernel"
+        required: true
+        default: "macos-27.3"
+        type: choice
+        options:
+          - macos-27.3
+      enable_swpac_tier1:
+        description: "Run Tier 1 static ARM64e PAC/LRCPC/PSTATE rewriter on kernel.macho"
+        required: false
+        default: true
+        type: boolean
+      xcode:
+        description: "Xcode version on macos-26 (e.g. 26.6, or 'auto' to pick 26.6 / newest installed)"
+        required: false
+        default: "auto"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perseus-macos-build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: perseus-macos-27.3-swpac
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      TARGET_ID: perseus-macos-27.3
+      OS_FLAG: macos-27
+      OS_PROFILE: macos-27.3-26C5035r
+      DEFCONFIG: perseus_macos_defconfig
+
+    steps:
+      - name: Checkout perseus device repository
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Select Xcode and install build tools
+        env:
+          XCODE_INPUT: ${{ inputs.xcode }}
+        run: |
+          set -euo pipefail
+          if [ -z "$XCODE_INPUT" ] || [ "$XCODE_INPUT" = "auto" ]; then
+            if [ -d /Applications/Xcode_26.6.app ]; then
+              XCODE_APP="/Applications/Xcode_26.6.app"
+            else
+              XCODE_APP=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+            fi
+          else
+            XCODE_APP="/Applications/Xcode_${XCODE_INPUT}.app"
+          fi
+          if [ -z "$XCODE_APP" ] || [ ! -d "$XCODE_APP" ]; then
+            echo "Xcode not found: $XCODE_APP" >&2
+            ls -d /Applications/Xcode*.app || true
+            exit 1
+          fi
+          DEV_DIR="$XCODE_APP/Contents/Developer"
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$DEV_DIR"
+          echo "DEVELOPER_DIR=$DEV_DIR" >> "$GITHUB_ENV"
+          export DEVELOPER_DIR="$DEV_DIR"
+          xcodebuild -version
+          xcrun --sdk macosx clang --version
+          brew install llvm lld mtools dtc
+          if ! command -v unifdef >/dev/null 2>&1; then
+            brew install unifdef || true
+          fi
+          brew install lzfse || true
+
+      - name: Clone UniXNU upstream (recursive submodules)
+        run: |
+          set -euo pipefail
+          mkdir -p unixnu-deps
+          git clone --depth 1 --recurse-submodules --shallow-submodules \
+            https://github.com/UniXNU/UniXNU.git unixnu-deps/UniXNU
+          git -C unixnu-deps/UniXNU rev-parse HEAD | tee "$RUNNER_TEMP/unixnu-upstream-sha.txt"
+
+      - name: Defconfig, fetch OS sources, and assemble source tree
+        id: prepare
+        run: |
+          set -euo pipefail
+          UNIXNU_DIR="$PWD/unixnu-deps/UniXNU"
+          DEVICE_DIR="$PWD/device"
+          OUT_DIR="$PWD/out"
+          mkdir -p "$OUT_DIR"
+          OS_ARGS=(--os "$OS_FLAG")
+
+          cd "$UNIXNU_DIR"
+          ./unixnu defconfig "$DEFCONFIG" -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+          ./unixnu status --json -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" | tee "$RUNNER_TEMP/status-${TARGET_ID}.json"
+          ./unixnu fetch -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+          ./unixnu ipsw info -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" || true
+          ./unixnu ipsw fetch -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+          ./unixnu tree -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+
+          WORK_DIR="$(python3 -c "import json; d=json.load(open('$RUNNER_TEMP/status-${TARGET_ID}.json')); print(d.get('work') or d.get('output') or '')")"
+          if [ -z "$WORK_DIR" ]; then
+            WORK_DIR="$OUT_DIR/perseus/$OS_PROFILE/${DEFCONFIG%_defconfig}"
+          fi
+          echo "work_dir=$WORK_DIR" >> "$GITHUB_OUTPUT"
+          echo "WORK_DIR=$WORK_DIR"
+
+      - name: Build XNU kernel (with SW-PAC archives)
+        id: kernel
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          UNIXNU_DIR="$PWD/unixnu-deps/UniXNU"
+          DEVICE_DIR="$PWD/device"
+          OUT_DIR="$PWD/out"
+          OS_ARGS=(--os "$OS_FLAG")
+          cd "$UNIXNU_DIR"
+          ./unixnu build kernel -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" 2>&1 | tee "$RUNNER_TEMP/kernel-${TARGET_ID}.log"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Run Tier 1 static ARM64e PAC rewriter on kernel.macho
+        id: swpac_tier1
+        if: inputs.enable_swpac_tier1 == true && steps.kernel.outcome == 'success'
+        run: |
+          set -euo pipefail
+          WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
+          KERNEL_MACHO="$WORK_DIR/kernel/kernel.macho"
+          test -f "$KERNEL_MACHO"
+          OUT_MACHO="$WORK_DIR/kernel/kernel.swpac.macho"
+          python3 device/scripts/rewrite-arm64e-pac.py \
+            "$KERNEL_MACHO" \
+            --output "$OUT_MACHO" \
+            --allow-arm64 --verify --stats --json | tee "$RUNNER_TEMP/swpac-tier1-${TARGET_ID}.json"
+          cp "$OUT_MACHO" "$KERNEL_MACHO"
+          echo "Tier 1 rewrite applied cleanly to $KERNEL_MACHO."
+
+      - name: Verify SW-PAC symbols and strings present in kernel.macho
+        if: steps.kernel.outcome == 'success'
+        run: |
+          set -euo pipefail
+          WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
+          KERNEL_MACHO="$WORK_DIR/kernel/kernel.macho"
+          test -f "$KERNEL_MACHO"
+          ls -lh "$KERNEL_MACHO"
+          shasum -a 256 "$KERNEL_MACHO" | tee "$RUNNER_TEMP/kernel.macho.sha256"
+          nm "$KERNEL_MACHO" 2>/dev/null | grep -E "pipa_swpac_|perseus_swpac_" | head -40 | tee "$RUNNER_TEMP/swpac-symbols.txt" || true
+          strings "$KERNEL_MACHO" | grep -i "sw-pac\|swpac" | head -30 | tee "$RUNNER_TEMP/swpac-strings.txt" || true
+
+      - name: Stage kernel and diagnostics for upload
+        if: always()
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/artifacts-perseus-macos-27.3"
+          mkdir -p "$STAGE/logs"
+          if [ -n "${{ steps.prepare.outputs.work_dir || '' }}" ] || true; then
+            WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
+            if [ -z "$WORK_DIR" ] || [ ! -d "$WORK_DIR" ]; then
+              WORK_DIR="out/perseus/$OS_PROFILE/${DEFCONFIG%_defconfig}"
+            fi
+            KERNEL_MACHO="$WORK_DIR/kernel/kernel.macho"
+            if [ -f "$KERNEL_MACHO" ]; then
+              cp "$KERNEL_MACHO" "$STAGE/kernel.macho"
+              (cd "$STAGE" && shasum -a 256 kernel.macho > kernel.macho.sha256)
+            fi
+            if [ -d "$WORK_DIR/logs" ]; then
+              cp -R "$WORK_DIR/logs/." "$STAGE/logs/" || true
+            fi
+            mkdir -p "$STAGE/xnu-logs"
+            cp "$WORK_DIR/xnu-logs/"* "$STAGE/xnu-logs/" 2>/dev/null || true
+          fi
+          for f in "$RUNNER_TEMP"/status-*.json "$RUNNER_TEMP"/swpac-tier1-*.json \
+                   "$RUNNER_TEMP"/kernel.macho.sha256 "$RUNNER_TEMP"/swpac-symbols.txt \
+                   "$RUNNER_TEMP"/swpac-strings.txt "$RUNNER_TEMP"/unixnu-upstream-sha.txt \
+                   "$RUNNER_TEMP"/kernel-${TARGET_ID}.log; do
+            [ -f "$f" ] && cp "$f" "$STAGE/logs/" || true
+          done
+          # also collect per-archive build scripts logs from UniXNU logs directory
+          find unixnu-deps -maxdepth 5 -type d -name logs 2>/dev/null | while read -r d; do
+            cp "$d"/archive-*.log "$STAGE/logs/" 2>/dev/null || true
+          done
+          ls -laR "$STAGE" > "$RUNNER_TEMP/stage-listing.txt"
+          cat "$RUNNER_TEMP/stage-listing.txt"
+
+      - name: Upload perseus macOS SW-PAC kernel artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perseus-macos-27.3-swpac-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/artifacts-perseus-macos-27.3
+          if-no-files-found: error
+          retention-days: 14

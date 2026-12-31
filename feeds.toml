@@ -1,0 +1,5 @@
+# Perseus SDM845 local SoC profile
+[[source]]
+name = "sdm845"
+kind = "soc"
+local = "socs/sdm845"
