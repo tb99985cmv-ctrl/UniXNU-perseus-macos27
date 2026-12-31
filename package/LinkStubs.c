@@ -79,3 +79,33 @@ int nw_wifi_scan(void);
 int nw_wifi_scan(void) { return -19; }
 int nw_wifi_scan_frequencies(void);
 int nw_wifi_scan_frequencies(void) { return -19; }
+
+/* QcomXnuUsbDebug (SDM845 USB CDC console) weak_import fallbacks: arm64e static link
+ * cannot leave weak_import symbols with authenticated pointers ($auth_ptr$ia$) undefined.
+ * Weak definitions return "unsupported"/failure and are replaced if a real driver is linked. */
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+__attribute__((weak)) bool nabu_spmi_init(void) { return false; }
+__attribute__((weak)) bool nabu_spmi_enabled(void) { return false; }
+__attribute__((weak)) int nabu_spmi_apid_for(uint8_t sid, uint16_t reg) { (void)sid; (void)reg; return -1; }
+__attribute__((weak)) bool nabu_spmi_ext_readl(uint16_t apid, uint16_t reg, uint8_t *out) { (void)apid; (void)reg; (void)out; return false; }
+__attribute__((weak)) bool nabu_spmi_ext_read(uint16_t apid, uint16_t reg, uint8_t *out, size_t len) { (void)apid; (void)reg; (void)out; (void)len; return false; }
+
+__attribute__((weak)) volatile uint32_t native_adreno_a6xx_stats[24];
+__attribute__((weak)) uint32_t native_adreno_get_gpu_freq(uint32_t *requested_khz, uint32_t *vote, uint32_t *ready) { (void)requested_khz; (void)vote; (void)ready; return 0; }
+__attribute__((weak)) uint32_t native_adreno_gpu_profile_read(uint64_t *a, uint32_t b, uint32_t *c, uint32_t *d, uint32_t *e) { (void)a; (void)b; (void)c; (void)d; (void)e; return (uint32_t)-19; }
+__attribute__((weak)) uint32_t native_adreno_gpu_profile_start(uint32_t ms) { (void)ms; return (uint32_t)-19; }
+__attribute__((weak)) void native_adreno_gpu_profile_stop(void) {}
+__attribute__((weak)) int native_adreno_set_hwcg(int enable) { (void)enable; return -19; }
+
+__attribute__((weak)) volatile uint32_t native_legacy_direct[17];
+__attribute__((weak)) volatile uint32_t native_legacy_surfaces[14];
+__attribute__((weak)) volatile uint32_t native_legacy_transfer[8];
+__attribute__((weak)) volatile uint32_t native_legacy_validation[6];
+
+__attribute__((weak)) int native_ufs_log_read(uint64_t rel, uint32_t blocks, void *dst) { (void)rel; (void)blocks; (void)dst; return 0; }
+__attribute__((weak)) int native_ufs_tel_open(uint64_t *first_lba, uint64_t *blocks, const char **why) { (void)first_lba; (void)blocks; if (why) *why = "unsupported"; return 0; }
+__attribute__((weak)) int native_ufs_tel_read(uint64_t rel, uint32_t blocks, void *dst) { (void)rel; (void)blocks; (void)dst; return 0; }
+__attribute__((weak)) int native_ufs_tel_sync(void) { return 0; }
+__attribute__((weak)) int native_ufs_tel_write(uint64_t rel, uint32_t blocks, const void *src) { (void)rel; (void)blocks; (void)src; return 0; }
