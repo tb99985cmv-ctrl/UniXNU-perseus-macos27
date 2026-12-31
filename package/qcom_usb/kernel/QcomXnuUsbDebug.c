@@ -56,7 +56,7 @@ extern void Debugger(const char *message) __attribute__((weak_import));
 #include "QcomFuelGauge.c"
 
 /* v7: raw physical register snapshots for post-mortem UEFI R forensics */
-volatile uint32_t qcom_usb_v7_diag[16];
+volatile uint32_t qcom_usb_v7_diag[32];
 
 /* The real panic(), deliberately NOT the osfmk/kern/debug.h macro: that header
  * is kernel-private and its panic() appends the call site, which would put
@@ -1033,7 +1033,8 @@ int qcom_usb_debug_init(void)
     native.usb_va = ml_io_map((vm_offset_t)QUSB_DWC3_BASE, USB_BYTES);
     diag_checkpoint(QCOM_USB_DEBUG_DIAG_MAP_SMMU);
     native.smmu_va = ml_io_map((vm_offset_t)QUSB_SMMU_BASE, QUSB_SMMU_BYTES);
-    if (!native.gcc_va || !native.usb_va || !native.smmu_va) {
+    native.phy_va = ml_io_map((vm_offset_t)QUD_PHY_BASE, PHY_MAP_BYTES);
+    if (!native.gcc_va || !native.usb_va || !native.smmu_va || !native.phy_va) {
         fail(QCOM_USB_DEBUG_MAP_FAILED, 0); goto out;
     }
     /* Optional: bring the controller up to device mode first. ABL hands it over
@@ -1220,95 +1221,155 @@ int qcom_usb_debug_init(void)
      *    switch PIPE clock input to UTMI clock via QSCRATCH_GENERAL_CFG (0xf8808).
      * Without UTMI clock selection, core CSR/DEPSTARTCFG work but SETEPCONFIG hangs. */
     {
-        static const uint32_t sdm845_cbcr[] = {0x0f00cu, 0x0f010u, 0x0f014u, 0x8201cu,
-                                               0x0502cu, 0x0f04cu, 0x0f050u, 0x8c008u, 0x6a004u};
-        const uint32_t cbcr_count = (uint32_t)(sizeof(sdm845_cbcr) / sizeof(sdm845_cbcr[0]));
-        uint32_t i, v, gcfg, gcfg_before;
-        uint64_t gcfg_addr = QUSB_DWC3_BASE + QUD_QSCRATCH_GENERAL_CFG_OFFSET;
-        for (i = 0; i < cbcr_count; i++) {
-            if (!physical_read(0, QUSB_GCC_BASE + sdm845_cbcr[i], &v)) break;
-            if (!(v & 1u) && !physical_write(0, QUSB_GCC_BASE + sdm845_cbcr[i], v | 1u)) break;
-        }
-        delay_us(0, 100);
-        if (physical_read(0, gcfg_addr, &gcfg_before)) {
-            gcfg = gcfg_before;
-            native.status.prepare_stage = gcfg_before;
-            /* Linux dwc3_qcom_select_utmi_clk() exact sequence */
-            (void)physical_write(0, gcfg_addr, gcfg | (1u << 8));
-            delay_us(0, 500);
-            if (physical_read(0, gcfg_addr, &gcfg)) {
-                (void)physical_write(0, gcfg_addr, gcfg | (1u << 0) | (1u << 3));
-            }
-            delay_us(0, 500);
-            if (physical_read(0, gcfg_addr, &gcfg)) {
-                (void)physical_write(0, gcfg_addr, gcfg & ~(1u << 8));
-            }
-            if (physical_read(0, gcfg_addr, &gcfg)) {
-                native.status.prepare_readback = gcfg;
-                native.status.prepare_result = 0x5554u;
-            }
-        }
-        /* v7: Linux dwc3_qcom_vbus_override_enable(qcom, true) from drivers/usb/dwc3/dwc3-qcom.c.
-         * Without SW_SESSVLD_SEL (BIT28) and LANE0_PWR_PRESENT (SS PHY CTRL BIT24), the PHY
-         * session-valid / power-present handshake is incomplete after handoff. */
+        /* v8: all GCC / QUSB2 PHY writes MUST go through prepare_write (physical_write
+         * rejects GCC and PHY addresses). Sequence follows fairfieldt/dross hold_gcc()
+         * and dwc3d wrapper_up/phy_up() proven on SDM845, with perseus stock DTS
+         * qcom,qusb-phy-init-seq (xiaomi_perseus_p0.dtsi &qusb_phy0). */
+        const uint64_t gcc = QUSB_GCC_BASE;
+        const uint64_t phy = QUD_PHY_BASE;
+        const uint64_t gcfg_a = QUSB_DWC3_BASE + (uint64_t)QUD_QSCRATCH_GENERAL_CFG_OFFSET;
+        const uint64_t hs_ctrl_a = QUSB_DWC3_BASE + 0x0f8810u; /* HS_PHY_CTRL */
+        const uint64_t ss_ctrl_a = QUSB_DWC3_BASE + 0x0f8830u; /* SS_PHY_CTRL */
+        uint32_t v = 0, tmp = 0, flags = 0;
+        uint32_t m_c = 0, m_cfg = 0, u_c = 0, u_cfg = 0;
+        uint32_t b5[5] = {0, 0, 0, 0, 0};
+        const uint32_t br_off[5] = {0x502cu, 0xf00cu, 0x8201cu, 0xf010u, 0xf014u};
+        static const struct { uint32_t off; uint32_t val; } qseq[16] = {
+            {0x004u, 0x03u}, {0x18cu, 0x7cu}, {0x02cu, 0x80u}, {0x184u, 0x0au},
+            {0x0b4u, 0x19u}, {0x194u, 0x40u}, {0x198u, 0x17u}, {0x214u, 0x21u},
+            {0x220u, 0x08u}, {0x224u, 0x58u}, {0x240u, 0x07u}, {0x244u, 0x2au},
+            {0x248u, 0xcau}, {0x24cu, 0x04u}, {0x250u, 0x03u}, {0x23cu, 0x00u}
+        };
+        unsigned k, t;
+
+#define V8_RMW(ADDR, CLR, SET, OUT) do { \
+            OUT = 0; tmp = 0; \
+            if (physical_read(0, (ADDR), &tmp)) { \
+                (void)prepare_write(0, (ADDR), (tmp & ~(CLR)) | (SET)); \
+            } \
+            (void)physical_read(0, (ADDR), &OUT); \
+        } while (0)
+#define V8_POLL(ADDR, MASK, EXP, COUNT, OKVAR) do { \
+            OKVAR = 0; \
+            for (t = 0; t < (COUNT); t++) { \
+                uint32_t pv = 0; \
+                if (physical_read(0, (ADDR), &pv) && ((pv & (MASK)) == (EXP))) { OKVAR = 1; break; } \
+                delay_us(0, 1u); \
+            } \
+        } while (0)
         {
-            uint64_t hs_ctrl = QUSB_DWC3_BASE + (uint64_t)QUD_QSCRATCH_HS_PHY_CTRL_OFFSET;
-            uint64_t ss_ctrl = QUSB_DWC3_BASE + 0x0f8830u;
-            uint64_t phy = 0x088e2000ULL; /* QUD_PHY_BASE: QUSB2 v2 PHY */
-            uint64_t gcc = QUSB_GCC_BASE;
-            uint32_t v = 0, pwr0 = 0, pll0 = 0;
-            (void)physical_read(0, ss_ctrl, &v);
-            (void)physical_write(0, ss_ctrl, v | (1u << 24)); /* LANE0_PWR_PRESENT */
-            (void)physical_read(0, hs_ctrl, &v);
-            (void)physical_write(0, hs_ctrl, v | (1u << 20) | (1u << 28)); /* UTMI_OTG_VBUS_VALID | SW_SESSVLD_SEL */
+            int ok = 0;
+            /* 1. GPLL0_VOTE (0x52000): vote bit0, poll bit0 set */
+            V8_RMW(gcc + 0x52000u, 0u, 1u, v);
+            V8_POLL(gcc + 0x52000u, 1u, 1u, 1000u, ok);
+            if (ok) flags |= (1u << 0);
+            qcom_usb_v7_diag[16] = v;
 
-            qcom_usb_v7_diag[0] = 0x7007da1au;
-            (void)physical_read(0, QUSB_DWC3_BASE + 0xc200u, &v); qcom_usb_v7_diag[1] = v; /* pre GUSB2PHYCFG */
-            (void)physical_read(0, QUSB_DWC3_BASE + 0xc2c0u, &v); qcom_usb_v7_diag[2] = v; /* pre GUSB3PIPECTL */
-            (void)physical_read(0, hs_ctrl, &v); qcom_usb_v7_diag[3] = v;
-            (void)physical_read(0, ss_ctrl, &v); qcom_usb_v7_diag[4] = v;
-            (void)physical_read(0, phy + 0x210u, &pwr0); qcom_usb_v7_diag[5] = pwr0; /* PORT_POWERDOWN */
-            (void)physical_read(0, phy + 0x1a0u, &pll0); qcom_usb_v7_diag[6] = pll0; /* PLL_STATUS */
+            /* 2. TBU2 GDSC (0x7d038): clear SW_COLLAPSE (bit0), poll PWR_ON (bit31). Non-fatal. */
+            V8_RMW(gcc + 0x7d038u, 1u, 0u, v);
+            V8_POLL(gcc + 0x7d038u, 0x80000000u, 0x80000000u, 500u, ok);
+            if (ok) flags |= (1u << 1);
+            qcom_usb_v7_diag[17] = v;
 
-            /* Linux qusb2_phy_init() only when PHY is powered down or CORE_READY_STATUS is clear */
-            if ((pwr0 & 1u) || !(pll0 & 1u)) {
-                static const struct { uint32_t off, val; } q2_tbl[] = {
-                    {0x004u, 0x03u}, {0x18cu, 0x7cu}, {0x02cu, 0x80u}, {0x184u, 0x0au},
-                    {0x0b4u, 0x19u}, {0x194u, 0x40u}, {0x198u, 0x20u}, {0x214u, 0x21u},
-                    {0x220u, 0x00u}, {0x224u, 0x58u}, {0x23cu, 0x00u},
-                    {0x240u, 0x30u}, {0x244u, 0x29u}, {0x248u, 0xcau}, {0x24cu, 0x04u}, {0x250u, 0x03u}
-                };
-                unsigned int k;
-                (void)physical_write(0, gcc + 0x12000u, 1u); /* GCC_QUSB2PHY_PRIM_BCR assert */
-                delay_us(0, 120);
-                (void)physical_write(0, gcc + 0x12000u, 0u); /* deassert (BCR non-self-clearing) */
-                delay_us(0, 50);
-                (void)physical_read(0, phy + 0x210u, &v);
-                (void)physical_write(0, phy + 0x210u, v | 0x23u); /* disable_ctrl: bit5|bit1|bit0 */
-                for (k = 0; k < (unsigned int)(sizeof(q2_tbl)/sizeof(q2_tbl[0])); k++) {
-                    (void)physical_write(0, phy + q2_tbl[k].off, q2_tbl[k].val);
-                    (void)physical_read(0, phy + q2_tbl[k].off, &v); /* ensure posted write */
-                }
-                (void)physical_read(0, phy + 0x210u, &v);
-                (void)physical_write(0, phy + 0x210u, v & ~1u); /* clear POWER_DOWN only */
-                delay_us(0, 155);
-                {
-                    uint32_t tries = 50;
-                    while (tries--) {
-                        (void)physical_read(0, phy + 0x1a0u, &v);
-                        if (v & 1u) break;
-                        delay_us(0, 100);
-                    }
-                }
+            /* 3. Wrapper reset pulse USB30_PRIM_BCR (0xf000): 10us assert, 100us settle */
+            (void)prepare_write(0, gcc + 0x0f000u, 1u);
+            delay_us(0, 10u);
+            (void)prepare_write(0, gcc + 0x0f000u, 0u);
+            delay_us(0, 100u);
+            (void)physical_read(0, gcc + 0x0f000u, &v);
+            qcom_usb_v7_diag[11] = v;
+
+            /* 4. RCG shared enable per Linux clk_rcg2_shared_ops.enable (dross hold_gcc):
+             * set ROOT_EN(2), poll ROOT_OFF(0x80000000)==0, write CFG, set UPDATE(1),
+             * poll UPDATE==0, clear ROOT_EN(2). */
+            V8_RMW(gcc + 0x0f018u, 0u, 2u, m_c);
+            V8_POLL(gcc + 0x0f018u, 0x80000000u, 0u, 500u, ok);
+            if (ok) flags |= (1u << 2);
+            (void)prepare_write(0, gcc + 0x0f01cu, 0x105u);
+            (void)physical_read(0, gcc + 0x0f018u, &tmp);
+            (void)prepare_write(0, gcc + 0x0f018u, (tmp & ~1u) | 1u);
+            V8_POLL(gcc + 0x0f018u, 1u, 0u, 500u, ok);
+            if (ok) flags |= (1u << 3);
+            V8_RMW(gcc + 0x0f018u, 2u, 0u, m_c);
+            (void)physical_read(0, gcc + 0x0f01cu, &m_cfg);
+            qcom_usb_v7_diag[12] = m_c; qcom_usb_v7_diag[13] = m_cfg;
+
+            V8_RMW(gcc + 0x0f030u, 0u, 2u, u_c);
+            V8_POLL(gcc + 0x0f030u, 0x80000000u, 0u, 500u, ok);
+            if (ok) flags |= (1u << 4);
+            (void)prepare_write(0, gcc + 0x0f034u, 0x1u);
+            (void)physical_read(0, gcc + 0x0f030u, &tmp);
+            (void)prepare_write(0, gcc + 0x0f030u, (tmp & ~1u) | 1u);
+            V8_POLL(gcc + 0x0f030u, 1u, 0u, 500u, ok);
+            if (ok) flags |= (1u << 5);
+            V8_RMW(gcc + 0x0f030u, 2u, 0u, u_c);
+            (void)physical_read(0, gcc + 0x0f034u, &u_cfg);
+            qcom_usb_v7_diag[14] = u_c; qcom_usb_v7_diag[15] = u_cfg;
+
+            /* 5. Branch CBCRs in DT order + PHY_AHB branch */
+            for (k = 0; k < 5; k++) {
+                uint64_t ba = gcc + (uint64_t)br_off[k];
+                (void)physical_read(0, ba, &tmp);
+                (void)prepare_write(0, ba, tmp | 1u);
+                (void)physical_read(0, ba, &tmp);
+                if (!(tmp & 2u)) V8_POLL(ba, 0x80000000u, 0u, 200u, ok); else ok = 1;
+                if (ok) flags |= (1u << (6u + k));
+                (void)physical_read(0, ba, &b5[k]);
             }
-            (void)physical_read(0, phy + 0x210u, &v); qcom_usb_v7_diag[7] = v;
-            (void)physical_read(0, phy + 0x1a0u, &v); qcom_usb_v7_diag[8] = v;
-            (void)physical_read(0, phy + 0x240u, &v); qcom_usb_v7_diag[9] = v; /* PORT_TUNE1 */
-            (void)physical_read(0, phy + 0x004u, &v); qcom_usb_v7_diag[10] = v; /* PLL_TEST */
-            (void)physical_read(0, QUSB_DWC3_BASE + (uint64_t)QUD_QSCRATCH_GENERAL_CFG_OFFSET, &v); qcom_usb_v7_diag[11] = v;
-            (void)physical_read(0, gcc + 0x0f018u, &v); qcom_usb_v7_diag[14] = v; /* MASTER clk cmd_rcgr */
-            (void)physical_read(0, gcc + 0x0f030u, &v); qcom_usb_v7_diag[15] = v; /* MOCK_UTMI clk cmd_rcgr */
+            V8_RMW(gcc + 0x6a004u, 0u, 3u, v);
+            qcom_usb_v7_diag[24] = v;
+
+            /* 6. QUSB2 PHY reset (0x12000) AFTER PHY_AHB clock on */
+            (void)prepare_write(0, gcc + 0x12000u, 1u);
+            delay_us(0, 100u);
+            (void)prepare_write(0, gcc + 0x12000u, 0u);
+            delay_us(0, 50u);
+            (void)physical_read(0, gcc + 0x12000u, &v);
+            qcom_usb_v7_diag[25] = v;
+
+            /* 7. QUSB2 phy_up with perseus official qcom,qusb-phy-init-seq */
+            (void)physical_read(0, phy + 0x210u, &v); qcom_usb_v7_diag[5] = v;
+            (void)physical_read(0, phy + 0x1a0u, &tmp); qcom_usb_v7_diag[6] = tmp;
+            (void)prepare_write(0, phy + 0x210u, v | 1u);
+            (void)prepare_write(0, phy + 0x210u, 0x23u);
+            for (k = 0; k < 16u; k++) {
+                (void)prepare_write(0, phy + (uint64_t)qseq[k].off, qseq[k].val);
+            }
+            (void)prepare_write(0, phy + 0x210u, 0x22u);
+            V8_RMW(phy + 0x210u, 1u, 0u, v);
+            qcom_usb_v7_diag[7] = v;
+            delay_us(0, 160u);
+            (void)physical_read(0, phy + 0x1a0u, &tmp);
+            qcom_usb_v7_diag[8] = tmp;
+            if (tmp & 1u) flags |= (1u << 11);
+            (void)physical_read(0, phy + 0x240u, &tmp);
+            qcom_usb_v7_diag[9] = tmp;
+            if (tmp == 0x07u) flags |= (1u << 13);
+            (void)physical_read(0, phy + 0x004u, &tmp);
+            qcom_usb_v7_diag[10] = tmp;
+            if (tmp == 0x03u) flags |= (1u << 14);
+            if (v == 0x22u) flags |= (1u << 12);
+
+            /* 8. wrapper_up AFTER clocks & PHY init */
+            (void)physical_read(0, gcfg_a, &v); qcom_usb_v7_diag[1] = v;
+            if (physical_read(0, gcfg_a, &tmp)) {
+                (void)prepare_write(0, gcfg_a, tmp | 0x100u);
+                delay_us(0, 100u);
+                (void)prepare_write(0, gcfg_a, tmp | 0x109u);
+                delay_us(0, 100u);
+                (void)prepare_write(0, gcfg_a, (tmp | 0x9u) & ~0x100u);
+            }
+            (void)physical_read(0, gcfg_a, &v); qcom_usb_v7_diag[2] = v;
+
+            V8_RMW(ss_ctrl_a, 0u, 0x01000000u, v); qcom_usb_v7_diag[4] = v;
+            V8_RMW(hs_ctrl_a, 0u, 0x10100000u, v); qcom_usb_v7_diag[3] = v;
+
+            for (k = 0; k < 5; k++) qcom_usb_v7_diag[19 + k] = b5[k];
+            qcom_usb_v7_diag[0] = 0x7008DA1Au;
+            qcom_usb_v7_diag[18] = flags;
         }
+#undef V8_RMW
+#undef V8_POLL
     }
     bytes_zero(&platform, sizeof(platform));
     platform.read32 = core_read; platform.write32 = core_write;
@@ -1320,8 +1381,12 @@ int qcom_usb_debug_init(void)
                          dma_device, sizeof(usb_dma));
     {
         uint32_t pv = 0;
-        (void)physical_read(0, QUSB_DWC3_BASE + 0xc200u, &pv); qcom_usb_v7_diag[12] = pv; /* post GUSB2PHYCFG */
-        (void)physical_read(0, QUSB_DWC3_BASE + 0xc70cu, &pv); qcom_usb_v7_diag[13] = pv; /* DSTS */
+        qcom_usb_v7_diag[26] = (uint32_t)ret;
+        (void)physical_read(0, QUSB_DWC3_BASE + 0xc80cu, &pv); qcom_usb_v7_diag[27] = pv;
+        (void)physical_read(0, QUSB_DWC3_BASE + 0xc200u, &pv); qcom_usb_v7_diag[28] = pv;
+        (void)physical_read(0, QUSB_DWC3_BASE + 0xc70cu, &pv); qcom_usb_v7_diag[29] = pv;
+        (void)physical_read(0, QUSB_DWC3_BASE + 0xc704u, &pv); qcom_usb_v7_diag[30] = pv;
+        (void)physical_read(0, QUSB_DWC3_BASE + 0xc110u, &pv); qcom_usb_v7_diag[31] = pv;
     }
     if (ret || native.status.io_failed) {
         fail(QCOM_USB_DEBUG_CORE_INIT_FAILED, ret); (void)restore_after_failure(); ret = 0; goto out;

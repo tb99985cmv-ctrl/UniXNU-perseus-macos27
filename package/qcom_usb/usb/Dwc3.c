@@ -695,7 +695,7 @@ int dwc3_init(void *context, size_t context_bytes,
      * snps,parkmode-disable-ss-quirk (GUCTL1.PARKMODE_DISABLE_SS) per Linux dwc3_core_init. */
     wr(d, DWC3_GUSB2PHYCFG(0), rd(d, DWC3_GUSB2PHYCFG(0)) & ~((1u << 6) | (1u << 8)));
     wr(d, DWC3_GUSB3PIPECTL(0), rd(d, DWC3_GUSB3PIPECTL(0)) & ~((1u << 17) | (1u << 27)));
-    wr(d, 0x0c11cu, rd(d, 0x0c11cu) | (1u << 17)); /* DWC3_GUCTL1 = 0xc11c, PARKMODE_DISABLE_SS = BIT(17) */
+    wr(d, 0x0c11cu, rd(d, 0x0c11cu) | (1u << 17) | (1u << 26)); /* GUCTL1: PARKMODE_DISABLE_SS | DEV_FORCE_20_CLK_FOR_30_CLK */
     wr(d, DWC3_DEVTEN, 0); wr(d, DWC3_DALEPENA, 0);
     /* A previous USB owner may have left other interrupters and unacknowledged
      * event counts. Halt precedes replacing any event-DMA mapping. */
@@ -726,7 +726,7 @@ int dwc3_init(void *context, size_t context_bytes,
         type = ep < 2 ? DWC3_DEPCMD_TYPE_CONTROL :
                (ep == EP_NOTIFY || ep == EP_NOTIFY2) ? DWC3_DEPCMD_TYPE_INTR :
                                                        DWC3_DEPCMD_TYPE_BULK;
-        mps = ep < 2 ? 64 : (ep == EP_NOTIFY || ep == EP_NOTIFY2) ? 16 : 512;
+        mps = ep < 2 ? 512u : (ep == EP_NOTIFY || ep == EP_NOTIFY2) ? 16 : 512;
         if (configure_ep(d, ep, type, mps, 0)) goto fail;
     }
     wr(d, DWC3_DALEPENA, 3);
