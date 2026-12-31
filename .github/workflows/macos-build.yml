@@ -45,7 +45,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ["macos-26", "macos-26-intel"]
+        # macos-26 (ARM runner) repeatedly fails to assign a runner in 15+ minutes and gets cancelled;
+        # macos-26-intel assigns in ~8s and compiles XNU cleanly with Xcode clang (Apple 4-arg __ptrauth).
+        runner: ["macos-26-intel"]
     env:
       TARGET_ID: perseus-macos-27.3
       OS_FLAG: macos-27
@@ -180,12 +182,26 @@ jobs:
           nm "$KERNEL_MACHO" 2>/dev/null | grep -E "pipa_swpac_|perseus_swpac_" | head -40 | tee "$RUNNER_TEMP/swpac-symbols.txt" || true
           strings "$KERNEL_MACHO" | grep -i "sw-pac\|swpac" | head -30 | tee "$RUNNER_TEMP/swpac-strings.txt" || true
 
+      - name: Export perseus kernel.macho.adt via official devicetree helpers
+        if: steps.kernel.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/perseus-adt"
+          python3 device/scripts/export-perseus-adt.py \
+            --unixnu "$PWD/unixnu-deps/UniXNU" \
+            --device "$PWD/device" \
+            --out "$PWD/out" \
+            --output "$RUNNER_TEMP/perseus-adt/kernel.macho.adt"
+
       - name: Stage kernel and diagnostics for upload
         if: always()
         run: |
           set -euo pipefail
           STAGE="$RUNNER_TEMP/artifacts-perseus-macos-27.3"
           mkdir -p "$STAGE/logs"
+          [ -f "$RUNNER_TEMP/perseus-adt/kernel.macho.adt" ] && cp "$RUNNER_TEMP/perseus-adt/kernel.macho.adt" "$STAGE/kernel.macho.adt" || true
+          [ -d "$PWD/out" ] && find "$PWD/out" -name "device-tree.log" -exec cp {} "$STAGE/logs/device-tree.log" \; 2>/dev/null || true
           if true; then
             WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
             if [ -z "$WORK_DIR" ] || [ ! -d "$WORK_DIR" ]; then

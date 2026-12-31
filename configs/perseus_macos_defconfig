@@ -42,8 +42,10 @@ CONFIG_XNU_OWNER_DATA_VOLUME_UUID="E730F698-2695-498F-955A-1AE2B6AEE7ED"
 CONFIG_XNU_VERIFIED_ROOT_ARCHIVE="{tree}/build/verified-root-key/libVerifiedRootKey.a"
 
 # Ramoops boot progress, watchdog/process probes, and link stubs.
-CONFIG_XNU_BOOT_PROGRESS=y
-CONFIG_XNU_BOOT_PROGRESS_STANDALONE=y
+# Headless serial bring-up on perseus: disable ramoops screen progress so the link does not depend
+# on pipa's scripts/build-boot-progress.py, BootRamoops.c or BootWatchdogPolicy.c (pipa-specific DRAM addresses).
+CONFIG_XNU_BOOT_PROGRESS=n
+CONFIG_XNU_BOOT_PROGRESS_STANDALONE=n
 CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
 CONFIG_XNU_EXTRA_LD_ARCHIVES="{tree}/build/link-stubs/libLinkStubs.a {tree}/build/verified-root-key/libVerifiedRootKey.a {tree}/build/perseus-swpac/libPerseusSwPac.a"
 
