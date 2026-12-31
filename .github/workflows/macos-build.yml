@@ -41,7 +41,7 @@ jobs:
   build:
     name: perseus-macos-27.3-swpac-${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 360
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -89,11 +89,10 @@ jobs:
           export DEVELOPER_DIR="$DEV_DIR"
           xcodebuild -version
           xcrun --sdk macosx clang --version
-          brew install llvm lld mtools dtc
-          if ! command -v unifdef >/dev/null 2>&1; then
-            brew install unifdef || true
-          fi
-          brew install lzfse || true
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          # Only install tiny bottle packages actually needed for XNU cross-compile on macOS (Xcode provides clang/linker).
+          (brew install --only-bottle dtc unifdef || brew install dtc unifdef) || true
+          (brew install --only-bottle lzfse || true) || true
           python3 -m pip install --user pbxproj
 
       - name: Clone UniXNU upstream (recursive submodules)
