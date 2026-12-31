@@ -90,6 +90,7 @@ jobs:
             brew install unifdef || true
           fi
           brew install lzfse || true
+          python3 -m pip install --user pbxproj
 
       - name: Clone UniXNU upstream (recursive submodules)
         run: |
@@ -172,7 +173,7 @@ jobs:
           set -euo pipefail
           STAGE="$RUNNER_TEMP/artifacts-perseus-macos-27.3"
           mkdir -p "$STAGE/logs"
-          if [ -n "${{ steps.prepare.outputs.work_dir || '' }}" ] || true; then
+          if true; then
             WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
             if [ -z "$WORK_DIR" ] || [ ! -d "$WORK_DIR" ]; then
               WORK_DIR="out/perseus/$OS_PROFILE/${DEFCONFIG%_defconfig}"
