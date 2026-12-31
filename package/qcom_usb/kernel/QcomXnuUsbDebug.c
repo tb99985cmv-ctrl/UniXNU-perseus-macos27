@@ -192,6 +192,10 @@ static volatile uint32_t kdp_tx_mode;
 #define USB_RUN_STOP (1u << 31)
 #define PHY_MAP_BYTES 0x1000u
 #define USB_HALTED (1u << 22)
+#define USB_DEVTEN 0xc708u
+#define USB_GEVNTCOUNT0 0xc40cu
+#define USB_DCTL_CSFTRST (1u << 30)
+#define USB_HALT_CLEAR_MASK 0x80088000u
 #define USB_HS_PHY_CTRL QUD_QSCRATCH_HS_PHY_CTRL_OFFSET
 #define USB_SW_VBUS_MASK QUD_QSCRATCH_VBUS_MASK
 #define COUNTER_MAX_FREQUENCY UINT64_C(1000000000)
@@ -679,19 +683,77 @@ static void core_trace(void *cookie, enum dwc3_trace event, uint32_t a, uint32_t
     native.status.trace_a = a; native.status.trace_b = b;
     native.status.traces++;
 }
+/* Post-mortem halt evidence (read via UEFI R command after a RAM-only boot):
+ * [0]=initial DCTL, [1]=initial DSTS, [2]=after pass-1 DCTL, [3]=after pass-1 DSTS,
+ * [4]=pass-1 iterations used, [5]=pass-2 iterations used, [6]=final DCTL, [7]=final DSTS. */
+static uint32_t halt_diag[8];
+
+static void halt_drain_gevnt(void)
+{
+    QUSB_U32 count;
+    /* DWC3_GEVNTCOUNT(0) = 0xc40c: acknowledge pending event bytes left by UEFI
+     * so the controller is allowed to enter DEVCTRLHLT (Synopsys DWC3 4.1.8). */
+    if (physical_read(0, QUSB_DWC3_BASE + USB_GEVNTCOUNT0, &count)) {
+        count &= 0xffffu;
+        if (count != 0u)
+            (void)physical_write(0, QUSB_DWC3_BASE + USB_GEVNTCOUNT0, count);
+    }
+}
+
 static int halt_inherited(void)
 {
     QUSB_U32 control, status;
     unsigned int i;
+    /* Halt sequence proven on Perseus hardware in the v345 kernel: disable
+     * device event interrupts (DEVTEN=0), clear RUN_STOP | KEEP_CONNECT | link
+     * request bits (v345 mask 0x80088000), and poll DEVCTRLHLT with GEVNTCOUNT(0)
+     * draining for up to 500 x 1ms (500ms). If still not halted, run the v345
+     * CSFTRST (DCTL bit 30) recovery pass (another 500 x 1ms with GEVNTCOUNT
+     * drain) followed by the 50ms settle delay. Plain RUN_STOP-only halt failed
+     * with QCOM_USB_DEBUG_HALT_TIMEOUT (error=9) on cdchand UEFI handoff. */
+    (void)physical_write(0, QUSB_DWC3_BASE + USB_DEVTEN, 0);
+    barrier(0);
     if (!physical_read(0, QUSB_DWC3_BASE + USB_DCTL, &control) ||
-        !physical_write(0, QUSB_DWC3_BASE + USB_DCTL, control & ~USB_RUN_STOP)) return 0;
-    for (i = 0; i < 10000u; i++) {
+        !physical_read(0, QUSB_DWC3_BASE + USB_DSTS, &status)) return 0;
+    halt_diag[0] = control;
+    halt_diag[1] = status;
+    if (!physical_write(0, QUSB_DWC3_BASE + USB_DCTL, control & USB_HALT_CLEAR_MASK)) return 0;
+    barrier(0);
+    for (i = 0; i < 500u; i++) {
+        if (!physical_read(0, QUSB_DWC3_BASE + USB_DSTS, &status)) return 0;
+        if (status & USB_HALTED) {
+            (void)physical_read(0, QUSB_DWC3_BASE + USB_DCTL, &control);
+            halt_diag[2] = control; halt_diag[3] = status; halt_diag[4] = i;
+            halt_diag[6] = control; halt_diag[7] = status;
+            return 1;
+        }
+        halt_drain_gevnt();
+        delay_us(0, 1000u);
+    }
+    if (!physical_read(0, QUSB_DWC3_BASE + USB_DCTL, &control) ||
+        !physical_read(0, QUSB_DWC3_BASE + USB_DSTS, &status)) return 0;
+    halt_diag[2] = control; halt_diag[3] = status; halt_diag[4] = 500u;
+    control &= USB_HALT_CLEAR_MASK;
+    control |= USB_DCTL_CSFTRST;
+    if (!physical_write(0, QUSB_DWC3_BASE + USB_DCTL, control)) return 0;
+    barrier(0);
+    for (i = 0; i < 500u; i++) {
         if (!physical_read(0, QUSB_DWC3_BASE + USB_DCTL, &control) ||
             !physical_read(0, QUSB_DWC3_BASE + USB_DSTS, &status)) return 0;
-        if (!(control & USB_RUN_STOP) && (status & USB_HALTED)) return 1;
-        delay_us(0, 1);
+        if (!(control & USB_DCTL_CSFTRST) && (status & USB_HALTED)) break;
+        halt_drain_gevnt();
+        delay_us(0, 1000u);
     }
-    return 0;
+    halt_diag[5] = i;
+    delay_us(0, 10000u);
+    delay_us(0, 10000u);
+    delay_us(0, 10000u);
+    delay_us(0, 10000u);
+    delay_us(0, 10000u);
+    if (!physical_read(0, QUSB_DWC3_BASE + USB_DCTL, &control) ||
+        !physical_read(0, QUSB_DWC3_BASE + USB_DSTS, &status)) return 0;
+    halt_diag[6] = control; halt_diag[7] = status;
+    return (status & USB_HALTED) != 0u;
 }
 static int restore_lease(void)
 {
