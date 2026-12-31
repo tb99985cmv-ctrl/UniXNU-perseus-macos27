@@ -66,7 +66,9 @@
 #define QUD_GCC_CBCR_OFFSETS {0x0f00cu, 0x0f010u, 0x0f014u, 0x8201cu, 0x0502cu}
 /* Device-mode bring-up enables the AXI/pipe branches and both USB3 clkrefs as well:
  * without a clkref the femto PHY PLL has no reference (board record 2026-10-24). */
-#define QUD_GCC_CLOCK_OFFSETS {0x0f00cu, 0x0f010u, 0x0f014u, 0x8201cu, 0x0502cu, 0x0f04cu, 0x0f050cu, 0x8c008u}
+/* Fixed for SDM845 mainline gcc-sdm845.c: phy_com_aux CBCR is 0x0f050 (was typo 0x0f050c),
+ * plus GCC_USB_PHY_CFG_AHB2PHY_CBCR 0x6a004 for QUSB2 v2 PHY register access. */
+#define QUD_GCC_CLOCK_OFFSETS {0x0f00cu, 0x0f010u, 0x0f014u, 0x8201cu, 0x0502cu, 0x0f04cu, 0x0f050u, 0x8c008u, 0x6a004u}
 /* pipe_clk has HALT_SKIP semantics: enable it but do not poll CLK_OFF. */
 #define QUD_GCC_CLOCK_NO_POLL_OFFSETS {0x08c008u}
 #define QUD_GCC_QUSB2PHY_BCR_OFFSET 0x12000u
@@ -80,6 +82,7 @@
 #define QUD_GDSC_LEGACY_PWR_ON 0
 
 /* QSCRATCH inside the dwc3-msm wrapper: 0x000F8800 + 0x10 on SM8150 as well. */
+#define QUD_QSCRATCH_GENERAL_CFG_OFFSET 0x0f8808u
 #define QUD_QSCRATCH_HS_PHY_CTRL_OFFSET 0x0f8810u
 /* SM8150 dwc3-msm only drives UTMI_OTG_VBUS_VALID; BIT(28) is SM8550-specific. */
 #define QUD_QSCRATCH_VBUS_MASK (1u << 20)

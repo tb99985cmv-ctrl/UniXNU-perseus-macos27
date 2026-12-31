@@ -64,7 +64,7 @@ kernel_args = [
   "cs-lazy=1",
   "smp=1",
   "cpus=8",
-  "timebase-hz=24000000",
+  "timebase-hz=19200000",
   "timebase-user=1",
   "apfs-boot-shim=1",
   "acm_fastsim=1",
@@ -78,10 +78,10 @@ kernel_args = [
 # macOS 27.3 ADT / DarwinBoot memory-window parameters (derived from upstream perseus board.toml and pipa macOS 27.3 os_overrides).
 [payload.adt]
 chip_id = "6050"
-owned_memory_size = "0xe0000000"
-owned_memory_excluded_ranges = 64
-loader_inputs = true
-owned_memory_outside_ranges = 64
+owned_memory_size = "0x80000000"
+owned_memory_excluded_ranges = 0
+loader_inputs = false
+owned_memory_outside_ranges = 0
 root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
 
 [adt.defaults.u32]

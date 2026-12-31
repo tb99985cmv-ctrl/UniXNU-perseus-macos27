@@ -1209,6 +1209,43 @@ int qcom_usb_debug_init(void)
     if (!acquire_vbus()) {
         fail(QCOM_USB_DEBUG_VBUS_FAILED, 0); (void)restore_after_failure(); goto out;
     }
+    /* SDM845 (perseus) USB clock + UTMI-as-PIPE bring-up, derived from Linux mainline
+     * drivers/clk/qcom/gcc-sdm845.c and drivers/usb/dwc3/dwc3-qcom.c:
+     *  - Ensure required GCC CBCR clock branches are enabled (including AHB2PHY and
+     *    phy_com_aux, without changing QUD_GCC_CBCR_OFFSETS inherited-state checks).
+     *  - dwc3_qcom_select_utmi_clk(): QMP pipe clock is not used in this HS-only port,
+     *    switch PIPE clock input to UTMI clock via QSCRATCH_GENERAL_CFG (0xf8808).
+     * Without UTMI clock selection, core CSR/DEPSTARTCFG work but SETEPCONFIG hangs. */
+    {
+        static const uint32_t sdm845_cbcr[] = {0x0f00cu, 0x0f010u, 0x0f014u, 0x8201cu,
+                                               0x0502cu, 0x0f04cu, 0x0f050u, 0x8c008u, 0x6a004u};
+        const uint32_t cbcr_count = (uint32_t)(sizeof(sdm845_cbcr) / sizeof(sdm845_cbcr[0]));
+        uint32_t i, v, gcfg, gcfg_before;
+        uint64_t gcfg_addr = QUSB_DWC3_BASE + QUD_QSCRATCH_GENERAL_CFG_OFFSET;
+        for (i = 0; i < cbcr_count; i++) {
+            if (!physical_read(0, QUSB_GCC_BASE + sdm845_cbcr[i], &v)) break;
+            if (!(v & 1u) && !physical_write(0, QUSB_GCC_BASE + sdm845_cbcr[i], v | 1u)) break;
+        }
+        delay_us(0, 100);
+        if (physical_read(0, gcfg_addr, &gcfg_before)) {
+            gcfg = gcfg_before;
+            native.status.prepare_stage = gcfg_before;
+            /* Linux dwc3_qcom_select_utmi_clk() exact sequence */
+            (void)physical_write(0, gcfg_addr, gcfg | (1u << 8));
+            delay_us(0, 500);
+            if (physical_read(0, gcfg_addr, &gcfg)) {
+                (void)physical_write(0, gcfg_addr, gcfg | (1u << 0) | (1u << 3));
+            }
+            delay_us(0, 500);
+            if (physical_read(0, gcfg_addr, &gcfg)) {
+                (void)physical_write(0, gcfg_addr, gcfg & ~(1u << 8));
+            }
+            if (physical_read(0, gcfg_addr, &gcfg)) {
+                native.status.prepare_readback = gcfg;
+                native.status.prepare_result = 0x5554u;
+            }
+        }
+    }
     bytes_zero(&platform, sizeof(platform));
     platform.read32 = core_read; platform.write32 = core_write;
     platform.delay_us = delay_us; platform.dma_sync = dma_sync;
