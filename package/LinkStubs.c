@@ -63,3 +63,19 @@ __attribute__((weak)) void sheng_pmgr_run(void) {}
 /* Required when BOOT_PROGRESS=0 and display hooks are omitted (LinkStubs-only definitions). */
 volatile unsigned int native_external_display_active = 0;
 void boot_progress_poll(void) {}
+
+/* Strong no-op stubs for optional Wi-Fi weak_imports when Ath12kWifi is not present (resolve LC_DYLD_CHAINED_FIXUPS imports=0) */
+void nw_board_mac(unsigned char *a);
+void nw_board_mac(unsigned char *a) { (void)a; }
+int nw_wifi_bss_get(void);
+int nw_wifi_bss_get(void) { return -19; }
+int nw_wifi_connect(void);
+int nw_wifi_connect(void) { return -19; }
+int nw_wifi_disconnect(void);
+int nw_wifi_disconnect(void) { return -19; }
+int nw_wifi_power(void);
+int nw_wifi_power(void) { return -19; }
+int nw_wifi_scan(void);
+int nw_wifi_scan(void) { return -19; }
+int nw_wifi_scan_frequencies(void);
+int nw_wifi_scan_frequencies(void) { return -19; }

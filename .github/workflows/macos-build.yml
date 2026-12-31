@@ -212,6 +212,11 @@ jobs:
               cp "$KERNEL_MACHO" "$STAGE/kernel.macho"
               (cd "$STAGE" && shasum -a 256 kernel.macho > kernel.macho.sha256)
             fi
+            RAW_K=$(find "$WORK_DIR/tree/build/xnu/ios-obj" -name "mach.development.bcm2837.unstripped.noctf" 2>/dev/null | head -1 || true)
+            if [ -n "$RAW_K" ] && [ -f "$RAW_K" ]; then
+              python3 device/scripts/inspect-chained-imports.py "$RAW_K" > "$STAGE/logs/chained-imports.txt" 2>&1 || true
+              nm -u "$RAW_K" > "$STAGE/logs/undefined-symbols.txt" 2>&1 || true
+            fi
             if [ -d "$WORK_DIR/logs" ]; then
               cp -R "$WORK_DIR/logs/." "$STAGE/logs/" || true
             fi
