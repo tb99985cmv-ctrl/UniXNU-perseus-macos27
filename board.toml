@@ -42,6 +42,7 @@ archives = [
   "build-perseus-ufs.py",
   "build-verified-root-key.py",
   "build-perseus-swpac.py",
+  "build-perseus-usbdebug.py",
 ]
 embedded_components = { ArmCpu = "build-pipa-armcpu.py", RamBlock = "build-perseus-ufs.py" }
 
