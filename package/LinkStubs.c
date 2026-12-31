@@ -57,7 +57,7 @@ __attribute__((weak)) volatile u32 sheng_system_sleeping;
 // sheng_sched_has_active_gpu_render is defined in PipaPlatformSleep.cpp (strong, as ArmCpu's authenticated pointer needs).
 
 /* Perseus adaptations: weak fallbacks for omitted pipa component hooks. */
-__attribute__((weak)) _Bool sheng_sched_has_active_gpu_render(void) { return 0; }
+_Bool sheng_sched_has_active_gpu_render(void) { return 0; }  // STRONG: ArmCpu auth_ptr requires non-weak binding
 __attribute__((weak)) void sheng_pmgr_run(void) {}
 
 /* Required when BOOT_PROGRESS=0 and display hooks are omitted (LinkStubs-only definitions). */
