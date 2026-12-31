@@ -140,6 +140,29 @@ jobs:
           echo "work_dir=$WORK_DIR" >> "$GITHUB_OUTPUT"
           echo "WORK_DIR=$WORK_DIR"
 
+      - name: Identify XNU incremental cache key
+        id: xnu_cache_key
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, os, subprocess
+          version = subprocess.check_output(['xcodebuild', '-version']) + subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-version'])
+          key = 'perseus-swpac-xnu-v1-' + hashlib.sha256(version).hexdigest()[:16]
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('key=' + key + '\n')
+          PYTHON
+
+      - name: Restore XNU objects and SDK cache
+        id: xnu_cache
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.xnu_cache_key.outputs.key }}-${{ github.run_id }}
+          restore-keys: ${{ steps.xnu_cache_key.outputs.key }}-
+          path: |
+            ${{ steps.prepare.outputs.work_dir }}/xnu-inputs.json
+            ${{ steps.prepare.outputs.work_dir }}/tree/.cache/xnu-work
+            ${{ steps.prepare.outputs.work_dir }}/tree/.cache/fakeroot
+            ${{ steps.prepare.outputs.work_dir }}/tree/build/xnu
+
       - name: Build XNU kernel (with SW-PAC archives)
         id: kernel
         env:
@@ -153,6 +176,17 @@ jobs:
           cd "$UNIXNU_DIR"
           ./unixnu build kernel -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" 2>&1 | tee "$RUNNER_TEMP/kernel-${TARGET_ID}.log"
           exit "${PIPESTATUS[0]}"
+
+      - name: Save XNU incremental build cache
+        if: steps.kernel.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.xnu_cache_key.outputs.key }}-${{ github.run_id }}
+          path: |
+            ${{ steps.prepare.outputs.work_dir }}/xnu-inputs.json
+            ${{ steps.prepare.outputs.work_dir }}/tree/.cache/xnu-work
+            ${{ steps.prepare.outputs.work_dir }}/tree/.cache/fakeroot
+            ${{ steps.prepare.outputs.work_dir }}/tree/build/xnu
 
       - name: Run Tier 1 static ARM64e PAC rewriter on kernel.macho
         id: swpac_tier1
