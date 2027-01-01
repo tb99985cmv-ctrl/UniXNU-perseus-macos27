@@ -23,6 +23,11 @@ jobs:
           path: device
           fetch-depth: 1
 
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Fetch pinned verified kit and UniXNU
         run: |
           set -euo pipefail
@@ -78,6 +83,20 @@ jobs:
               os.chdir(uni)
               sys.path.insert(0, str(uni / 'scripts'))
               from unixnu import cli, config
+              import struct, zlib, sys
+              from pathlib import Path
+              sys.path.insert(0, str(uni / 'scripts'))
+              from unixnu import boot_template
+              prefix = (dev / 'assets/boot_prefix_1ae000.bin').read_bytes()
+              k_size = struct.unpack_from('<I', prefix, 8)[0]
+              d = zlib.decompressobj(31)
+              combined = d.decompress(prefix[4096:4096+k_size])
+              fv_start = combined.find(b'_FVH', 64) - 40
+              fd_len = struct.unpack_from('<Q', combined, fv_start + 32)[0]
+              fd = combined[fv_start:fv_start + fd_len]
+              pe_test = (kit / 'DarwinBoot.efi').read_bytes()
+              test_fd, test_rep = boot_template.replace_loader(fd, pe_test, '1b64af87-8415-4b57-9b16-680d70913b9f')
+              print('PRE-CHECK replace_loader OK:', test_rep, flush=True)
               argv = ['build', 'payload', '-D', str(dev), '--out', str(root / 'work-out'), '--os', 'macos-27', '--unique-chip-id', '00000001']
               ctx = config.Context(cli.parser().parse_args(argv))
               work = Path(ctx.work)
