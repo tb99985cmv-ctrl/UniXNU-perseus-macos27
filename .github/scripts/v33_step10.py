@@ -170,7 +170,11 @@ bdir = out / 'boot-v33'
 for fn in ('manifest.json', 'unixnu.toml'):
     if (bdir / fn).is_file():
         shutil.copy2(bdir / fn, small_dir / fn)
-status['published']['v33-pack-result'] = git_push_dir('v33-pack-result', small_dir, f'v33 pack result run {os.environ.get("GITHUB_RUN_ID")}')
+try:
+    status['published']['v33-pack-result'] = git_push_dir('v33-pack-result', small_dir, f'v33 pack result run {os.environ.get("GITHUB_RUN_ID")}')
+except Exception:
+    gh_err('PUBLISH_SMALL_CRASH', traceback.format_exc())
+    status['published']['v33-pack-result'] = False
 
 if status['pack_ok']:
     stage = Path('/tmp/v33-full-stage')
@@ -180,13 +184,24 @@ if status['pack_ok']:
     for fn in ('boot_perseus_v33_darwinboot.img', 'manifest.json', 'unixnu.toml'):
         if (bdir / fn).is_file():
             shutil.copy2(bdir / fn, stage / fn)
-    full_ok = git_push_dir('v33-boot-image', stage, f'v33 official pack image run {os.environ.get("GITHUB_RUN_ID")}')
+    try:
+        full_ok = git_push_dir('v33-boot-image', stage, f'v33 official pack image run {os.environ.get("GITHUB_RUN_ID")}')
+    except Exception:
+        gh_err('PUBLISH_FULL_CRASH', traceback.format_exc())
+        full_ok = False
     status['published']['v33-boot-image'] = full_ok
     if not full_ok:
-        status['published']['v33-boot-chunks'] = git_push_dir(
-            'v33-boot-chunks', stage, f'v33 official pack image 8MiB chunks run {os.environ.get("GITHUB_RUN_ID")}', split_files=True)
+        try:
+            status['published']['v33-boot-chunks'] = git_push_dir(
+                'v33-boot-chunks', stage, f'v33 official pack image 8MiB chunks run {os.environ.get("GITHUB_RUN_ID")}', split_files=True)
+        except Exception:
+            gh_err('PUBLISH_CHUNK_CRASH', traceback.format_exc())
+            status['published']['v33-boot-chunks'] = False
     (small_dir / 'status.json').write_text(json.dumps(status, indent=2) + '\n')
-    git_push_dir('v33-pack-result', small_dir, f'v33 pack result updated run {os.environ.get("GITHUB_RUN_ID")}')
+    try:
+        git_push_dir('v33-pack-result', small_dir, f'v33 pack result updated run {os.environ.get("GITHUB_RUN_ID")}')
+    except Exception:
+        gh_err('PUBLISH_UPDATE_CRASH', traceback.format_exc())
 
 save_logs()
 if not status['pack_ok']:
