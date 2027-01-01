@@ -1,0 +1,146 @@
+name: v32-ubuntu-pack
+on:
+  push:
+    branches: [perseus-v32-official-boot-chain]
+    paths: ['.github/workflows/v32-ubuntu-pack.yml']
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: v32-ubuntu-pack
+  cancel-in-progress: true
+
+jobs:
+  pack:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout device repo
+        uses: actions/checkout@v4
+        with:
+          path: device
+          fetch-depth: 1
+
+      - name: Fetch pinned verified kit and UniXNU
+        run: |
+          set -euo pipefail
+          mkdir -p kit
+          git -C kit init -q
+          git -C kit remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git -C kit fetch --depth 1 origin b71eebd1d2158ccf902a7dd35958941b215eb8e7
+          git -C kit checkout -q FETCH_HEAD
+          git clone --depth 1 https://github.com/UniXNU/UniXNU.git uni
+          git -C uni rev-parse HEAD | grep -qx '0f4949e0e7edfdda2d2484a9bd519c00f40348d9'
+          ls -la kit
+
+      - name: Build official TianoCompress and install tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mtools device-tree-compiler
+          git init -q tc
+          git -C tc remote add origin https://github.com/tianocore/edk2.git
+          git -C tc sparse-checkout init --cone
+          git -C tc sparse-checkout set BaseTools/Source/C MdePkg/Include
+          git -C tc fetch --depth 1 origin 5fab800b118520a9f7c03f62b28db548da115b7c
+          git -C tc checkout -q FETCH_HEAD
+          make -C tc/BaseTools/Source/C/Common -j$(nproc)
+          make -C tc/BaseTools/Source/C/TianoCompress -j$(nproc)
+          sudo cp tc/BaseTools/Source/C/bin/TianoCompress /usr/local/bin/TianoCompress
+          which TianoCompress
+
+      - name: Run unmodified official pack script
+        run: |
+          set -euo pipefail
+          python3 - <<'PYEOF'
+          import json, gzip, hashlib, subprocess
+          from pathlib import Path
+          
+          root = Path.cwd()
+          kit, uni, dev = root / 'kit', root / 'uni', root / 'device'
+          work = root / 'work-out' / 'perseus' / 'macos-27.3-26C5035r' / 'perseus_macos'
+          (work / 'kernel').mkdir(parents=True, exist_ok=True)
+          (work / 'runtime').mkdir(parents=True, exist_ok=True)
+          
+          def sha256(p):
+              h = hashlib.sha256()
+              with open(p, 'rb') as f:
+                  for b in iter(lambda: f.read(4*1024*1024), b''):
+                      h.update(b)
+              return h.hexdigest()
+          
+          kpath = work / 'kernel' / 'kernel.macho'
+          with gzip.open(kit / 'kernel.macho.gz', 'rb') as r, open(kpath, 'wb') as w:
+              while True:
+                  chunk = r.read(4*1024*1024)
+                  if not chunk:
+                      break
+                  w.write(chunk)
+          assert sha256(kpath) == 'b810966ae71ef5e1ed0bcfef1f24cded7c104005251acbbf023a0399b7f4a7f8', 'kernel sha256 mismatch'
+          
+          info = json.loads((kit / 'inputs.json').read_text())
+          local_info = json.loads(json.dumps(info))
+          for key, val in info['inputs'].items():
+              cand = list(kit.glob(f'input_{key}_*'))
+              assert len(cand) == 1, (key, cand)
+              p = cand[0]
+              got = sha256(p)
+              assert got == val['sha256'], (key, got, val['sha256'])
+              local_info['inputs'][key]['path'] = str(p.resolve())
+              print(key, 'sha256 OK', got, p.name)
+          
+          (work / 'runtime' / 'inputs.json').write_text(json.dumps(local_info, indent=2) + '\n')
+          (work / '.config').write_text(f"CONFIG_XNU_OWNER_DATA_VOLUME_UUID=\"{local_info['data_volume_uuid']}\"\n")
+          
+          efi = kit / 'DarwinBoot.efi'
+          assert efi.is_file() and efi.read_bytes()[:2] == b'MZ'
+          out_dir = work / 'boot-v32'
+          cmd = [
+              'python3', str(dev / 'scripts/pack-perseus-darwinboot.py'),
+              '--unixnu', str(uni), '--device', str(dev), '--out', str(root / 'work-out'),
+              '--os', 'macos-27', '--unique-chip-id', '00000001',
+              '--darwinboot-efi', str(efi),
+              '--darwinboot-revision', 'e27fa7b0708023282b7bc9850e2b913efe96b51c',
+              '--output-dir', str(out_dir),
+          ]
+          print('RUNNING:', ' '.join(cmd), flush=True)
+          subprocess.run(cmd, cwd=uni, check=True)
+          
+          img = out_dir / 'boot_perseus_v32_darwinboot.img'
+          man = json.loads((out_dir / 'manifest.json').read_text())
+          size = img.stat().st_size
+          digest = sha256(img)
+          print('RESULT_IMG_BYTES:', size)
+          print('RESULT_IMG_SHA256:', digest)
+          print('MATCHES_VM_IMAGE:', digest == 'bd7ec7fd739228917330f1c1c34325cf339af9446fc0c09df2ef1f1cb4ec191b')
+          assert size == man['boot_img_bytes'] and size <= 201326592
+          assert digest == man['boot_img_sha256']
+          assert man['darwinboot_revision'] == 'e27fa7b0708023282b7bc9850e2b913efe96b51c'
+          assert man['kernel_sha256'] == sha256(kpath)
+          (root / 'verified-ok.txt').write_text(f'{size}\n{digest}\n')
+          PYEOF
+
+      - name: Publish boot image to v32-boot-image branch
+        if: always()
+        run: |
+          set -uo pipefail
+          OUT_DIR="$PWD/work-out/perseus/macos-27.3-26C5035r/perseus_macos/boot-v32"
+          STAGE=$(mktemp -d)
+          if [ -f "$OUT_DIR/boot_perseus_v32_darwinboot.img" ] && [ -f "$PWD/verified-ok.txt" ]; then
+            cp "$OUT_DIR/boot_perseus_v32_darwinboot.img" "$STAGE/"
+            cp "$OUT_DIR/manifest.json" "$STAGE/"
+            echo "v32 official pack verified OK" > "$STAGE/README.txt"
+          else
+            echo "pack did not produce verified image" > "$STAGE/README.txt"
+            [ -d "$OUT_DIR" ] && cp -r "$OUT_DIR" "$STAGE/partial" || true
+          fi
+          cd "$STAGE"
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "v32 boot image pack (ubuntu-22.04)"
+          git push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/v32-boot-image
+          git rev-parse HEAD
