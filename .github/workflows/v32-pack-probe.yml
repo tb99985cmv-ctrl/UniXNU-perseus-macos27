@@ -41,6 +41,8 @@ jobs:
       - name: Install build tools (mtools, ipsw, micromamba clang/lld, prebuilt llvm-objcopy)
         run: |
           set -euo pipefail
+          (brew install --only-bottle dtc unifdef || brew install dtc unifdef) || true
+          (brew install --only-bottle lzfse || true) || true
           (brew install --only-bottle mtools || brew install mtools)
           command -v mformat
           command -v mcopy
@@ -178,13 +180,14 @@ jobs:
           cat "$WORK_DIR/runtime/inputs.json"
 
       - name: Run v32 pack and publish image + local-repro kit to public release
-        if: always() && steps.prep_inputs.outcome != 'skipped'
+        if: always()
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -u
           WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
+          WORK_DIR="${WORK_DIR:-$PWD/out/perseus/$OS_PROFILE/${DEFCONFIG%_defconfig}}"
           REL_DIR="$RUNNER_TEMP/release-v32"
           mkdir -p "$REL_DIR"
           rc=0
@@ -226,6 +229,16 @@ jobs:
           BDIR="$WORK_DIR/boot-v32"
           for f in boot_perseus_v32_darwinboot.img manifest.json payload.json unixnu.toml; do
             [ -f "$BDIR/$f" ] && cp "$BDIR/$f" "$REL_DIR/" || true
+          done
+          for lf in "$WORK_DIR/logs/"*.log "$WORK_DIR/runtime/logs/"*.log; do
+            [ -f "$lf" ] && cp "$lf" "$REL_DIR/ci_$(basename "$lf")" || true
+          done
+          find "$WORK_DIR" -maxdepth 3 \( -name 'device-tree.log' -o -name 'payload-adt.log' \) 2>/dev/null | while read -r lf; do
+            cp "$lf" "$REL_DIR/ci_$(basename "$lf")" || true
+          done
+          find out "$RUNNER_TEMP" -maxdepth 5 -name '*.log' 2>/dev/null | while read -r lf; do
+            safe=$(echo "$lf" | tr '/ ' '__' | tail -c 120)
+            cp "$lf" "$REL_DIR/log_${safe}" 2>/dev/null || true
           done
           TAG="v32-assets"
           gh release create "$TAG" --title "perseus v32 assets" --notes "Automated v32 pack outputs" --target "$GITHUB_SHA" 2>/dev/null || true
