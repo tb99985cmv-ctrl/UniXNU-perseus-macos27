@@ -328,6 +328,7 @@ jobs:
           KERNEL_MACHO="$WORK_DIR/kernel/kernel.macho"
           test -f "$KERNEL_MACHO"
           python3 device/scripts/patch-ci-kernel-sdm845.py "$KERNEL_MACHO" "$KERNEL_MACHO"
+          python3 device/scripts/seal-fileset-fips-hmacs.py "$KERNEL_MACHO"
 
       - name: Verify SW-PAC symbols and strings present in kernel.macho
         if: steps.kernel.outcome == 'success'

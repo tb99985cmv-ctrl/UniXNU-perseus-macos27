@@ -167,7 +167,7 @@ def main():
     k.patch_word_checked('_qcom_usb_tee', 0x3C, '903e45f9', 'fd7b42a9')
     k.patch_word_checked('_qcom_usb_tee', 0x40, '900300b4', 'f44f41a9')
     k.patch_word_checked('_qcom_usb_tee', 0x44, 'f00700f9', 'ffc30091')
-    k.patch_word_checked('_qcom_usb_tee', 0x48, '700400f0', 'c0035fd6')
+    k.patch_word_checked('_qcom_usb_tee', 0x48, '90040090', 'c0035fd6')
     k.patch_word_checked('_handle_debugger_trap', 0x46C, '10023391', '10223691')
 
     # BL to _qcom_usb_debug_panic_drain (re-encoded for target location)
