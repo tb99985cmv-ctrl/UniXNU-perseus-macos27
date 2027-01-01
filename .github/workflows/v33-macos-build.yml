@@ -389,7 +389,7 @@ jobs:
 
       - name: Run Tier 1 static ARM64e PAC rewriter on kernel.macho
         id: swpac_tier1
-        if: inputs.enable_swpac_tier1 != false && steps.kernel.outcome == 'success' && steps.sw_aes_pass2.outcome == 'success'
+        if: (github.event_name != 'workflow_dispatch' || inputs.enable_swpac_tier1) && steps.kernel.outcome == 'success' && steps.sw_aes_pass2.outcome == 'success'
         run: |
           set -euo pipefail
           WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
