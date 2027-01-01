@@ -277,15 +277,19 @@ jobs:
 
       - name: Save Data seed immediately for subsequent builds
         if: steps.kernel.outcome == 'success'
+        continue-on-error: true
         run: |
-          set -euo pipefail
+          set -uo pipefail
           WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
           mkdir -p seed-cache
-          cp -f "$WORK_DIR/runtime/data.dbr" seed-cache/data.dbr
-          ls -lh seed-cache/data.dbr
+          if [ -f "$WORK_DIR/runtime/data.dbr" ]; then
+            cp -f "$WORK_DIR/runtime/data.dbr" seed-cache/data.dbr
+          fi
+          ls -lh seed-cache/data.dbr || true
 
       - name: Persist Data seed cache entry
         if: steps.kernel.outcome == 'success' && steps.dataseed_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           key: perseus-macos27-data-seed-v1-26C5035r
@@ -293,6 +297,7 @@ jobs:
 
       - name: Save XNU incremental build cache
         if: steps.kernel.outcome == 'success'
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           key: ${{ steps.xnu_cache_key.outputs.key }}-${{ github.run_id }}
