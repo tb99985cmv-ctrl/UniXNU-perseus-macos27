@@ -96,13 +96,23 @@ jobs:
           (brew install --only-bottle dtc unifdef || brew install dtc unifdef) || true
           (brew install --only-bottle lzfse || true) || true
           (brew install --only-bottle mtools || brew install mtools)
-          (brew install --only-bottle llvm lld || brew install llvm lld)
           command -v mformat
           command -v mcopy
           # Official UniXNU macOS CI uses blacktop/tap/ipsw to fetch AEA keys for OS disk image decryption.
           brew list --versions ipsw || brew install blacktop/tap/ipsw
           command -v ipsw
-          brew list --versions cmake >/dev/null || (brew install --only-bottle cmake || brew install cmake)
+          # Homebrew dropped Intel Tahoe bottles for llvm/lld/cmake (source builds would exceed CI time limits).
+          # Install prebuilt osx-64 binaries from conda-forge via micromamba (no source compilation).
+          MM_DIR="$RUNNER_TEMP/micromamba"
+          mkdir -p "$MM_DIR"
+          curl -fL --retry 3 --max-time 120 -o "$MM_DIR/mm.tar.bz2" "https://micro.mamba.pm/api/micromamba/osx-64/latest"
+          tar -xjf "$MM_DIR/mm.tar.bz2" -C "$MM_DIR"
+          MM_PREFIX="$RUNNER_TEMP/mm-llvm"
+          "$MM_DIR/bin/micromamba" create -y --override-channels -c conda-forge -p "$MM_PREFIX" \
+            clang=20 lld=20 llvm=20 cmake
+          ls -la "$MM_PREFIX/bin/clang" "$MM_PREFIX/bin/llvm-lib" "$MM_PREFIX/bin/lld-link" "$MM_PREFIX/bin/cmake"
+          "$MM_PREFIX/bin/clang" --version
+          echo "MM_PREFIX=$MM_PREFIX" >> "$GITHUB_ENV"
           # Use prebuilt conda-forge llvm-objcopy 20 (osx-64) with bundled dylibs from our own Release (avoids slow source-only Homebrew llvm on Intel).
           mkdir -p "$RUNNER_TEMP/llvm-oc"
           curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/llvm-oc.tar.gz" \
@@ -204,6 +214,8 @@ jobs:
           DB_SRC="$DB_SRC" EDK2_DIR="$EDK2_DIR" python3 - <<'PY'
           import os, shutil, subprocess, sys
           from pathlib import Path
+          llvm_bin = os.environ['MM_PREFIX'] + '/bin'
+          os.environ['PATH'] = llvm_bin + ':' + os.environ['PATH']
           root = Path(os.environ['GITHUB_WORKSPACE']) / 'unixnu-deps/UniXNU'
           sys.path.insert(0, str(root / 'scripts'))
           from unixnu.util import clang_bin
@@ -216,11 +228,9 @@ jobs:
               shutil.copy(tools / 'Conf' / f'{name}.template', conf / f'{name}.txt')
           db = Path(os.environ['DB_SRC'])
           packages = ':'.join([str(db), str(root / 'package'), str(edk2)])
-          llvm_bin = subprocess.check_output(['brew', '--prefix', 'llvm'], text=True).strip() + '/bin'
-          lld_bin = subprocess.check_output(['brew', '--prefix', 'lld'], text=True).strip() + '/bin'
           env = dict(os.environ, WORKSPACE=str(db), EDK_TOOLS_PATH=str(tools), CONF_PATH=str(conf),
                      PACKAGES_PATH=packages, PYTHON_COMMAND='python3', CLANG_BIN=str(clang_dir) + '/')
-          env['PATH'] = ':'.join([str(clang_dir), llvm_bin, lld_bin,
+          env['PATH'] = ':'.join([str(clang_dir), llvm_bin,
                                   str(tools / 'BinWrappers/PosixLike'), str(tools / 'Source/C/bin'), env['PATH']])
           cmd = ['build', '-p', 'DarwinBootPkg/DarwinBoot.dsc', '-a', 'AARCH64', '-b', 'RELEASE', '-t', 'CLANGPDB', '-n', '8']
           subprocess.run(cmd, cwd=str(db), env=env, check=True)
