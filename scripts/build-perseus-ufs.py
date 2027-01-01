@@ -266,6 +266,9 @@ if ARCH == 'arm64e':
         )
         assert old_store_read in ufs_text, 'build-pipa-ufs: native_ufs_store_read anchor not found in NativeUfs.cpp'
         ufs_text = ufs_text.replace(old_store_read, new_store_read, 1)
+    for _sleep_src, _delay_src in (('IOSleep (50);', 'IODelay (50000);'), ('IOSleep (10);', 'IODelay (10000);')):
+        assert ufs_text.count(_sleep_src) == 1, f'build-pipa-ufs: expected 1 occurrence of {_sleep_src}'
+        ufs_text = ufs_text.replace(_sleep_src, _delay_src, 1)
     ufs_compat_cpp = out / 'NativeUfs.cpp'
     ufs_compat_cpp.write_text(ufs_text)
 
@@ -432,18 +435,30 @@ void pipa_source_storage_probe(void) {
         // Official UniXNU-sheng SourceStorage.cpp pattern: explicit attach/start on the root platform provider.
         kern_return_t apfs_kext = OSKextLoadKextWithIdentifier("com.apple.filesystems.apfs");
         OSDictionary *pm = IOService::serviceMatching("IOPlatformExpertDevice");
-        IOService *provider = pm ? IOService::waitForMatchingService(pm, 5000000000ULL) : nullptr;
+        // Non-blocking lookup: thread-blocking waits (waitForMatchingService/IOSleep) never wake on
+        // perseus at this bring-up stage because timer interrupt delivery to sleeping threads is unavailable.
+        IOService *provider = pm ? IOService::copyMatchingService(pm) : nullptr;
+        if (pm) pm->release();
+        IOLog("PipaSourceStorage: nonblocking provider=%p apfs=%d\n", (void *)provider, apfs_kext);
         int ufs_started = 0;
         const char *step = "provider-unavailable";
         if (provider) {
             OSObject *uobj = OSMetaClass::allocClassWithName("NativeUfs");
             IOService *ufs = OSDynamicCast(IOService, uobj);
             if (ufs) {
+                IOLog("PipaSourceStorage: step init\n");
                 if (!ufs->init()) step = "init";
-                else if (!ufs->attach(provider)) step = "attach";
-                else if (!ufs->start(provider)) step = "start";
-                else { step = "ok"; ufs_started = 1; }
+                else {
+                    IOLog("PipaSourceStorage: step attach\n");
+                    if (!ufs->attach(provider)) step = "attach";
+                    else {
+                        IOLog("PipaSourceStorage: step start\n");
+                        if (!ufs->start(provider)) step = "start";
+                        else { step = "ok"; ufs_started = 1; }
+                    }
+                }
             } else step = "allocClassWithName";
+            IOLog("PipaSourceStorage: after ufs start step=%s step_no_ret\n", step);
             if (uobj) uobj->release();
             provider->release();
         }
@@ -571,7 +586,7 @@ __attribute__((weak)) int native_verified_block_volume_device(const char *uuid, 
         '      if (tries > 0) IOLog("NativeRamBlock: Data volume %s ready after %u ms\\n", uuid, tries * 50);\n'
         '      return 1;\n'
         '    }\n'
-        '    IOSleep(50);\n'
+        '    IODelay(50000);\n'
         '  }\n'
         '  return 0;\n'
         '}'
