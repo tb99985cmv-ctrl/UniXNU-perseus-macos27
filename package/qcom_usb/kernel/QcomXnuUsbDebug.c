@@ -148,6 +148,8 @@ static volatile uint32_t kdp_trap_active;
 /* T143: true while either pipe owns a KDP session.  Only the controller-level
  * effects (poll budget, io_failed latch, diag flush window, serial input
  * routing) look at this; per-pipe flags stay authoritative everywhere else. */
+static volatile uint32_t usb_panic_in_progress;
+
 static uint32_t
 kdp_session_active(void)
 {
@@ -367,7 +369,7 @@ static int deadline_expired(void)
 }
 static int acquire(uint64_t *saved_daif)
 {
-    if (cpu_number() != boot_cpu_id) return 0;
+    if (!usb_panic_in_progress && cpu_number() != boot_cpu_id) return 0;
     __asm__ volatile("mrs %0, daif\nmsr daifset, #3" : "=r"(*saved_daif) :: "memory");
     if (__atomic_exchange_n(&usb_busy, 1u, __ATOMIC_ACQUIRE)) {
         __asm__ volatile("msr daif, %0" :: "r"(*saved_daif) : "memory");
@@ -1483,7 +1485,7 @@ static int poll_owned(void)
      * ticks per 1 KiB packet. 8 lets one poll both retire the completions and
      * start the next transfer, which is what makes the whole packet move in one
      * tick. It stays far below the 256 clamp. */
-    ret = dwc3_poll(native.core, kdp_session_active() ? 64u : 8u);
+    ret = dwc3_poll(native.core, (kdp_session_active() || usb_panic_in_progress) ? 64u : 8u);
     native.status.poll_calls++;
     native.status.last_poll_events = ret < 0 ? 0u : (uint32_t)ret;
     buffer_status_owned();
@@ -1513,7 +1515,7 @@ static int poll_owned(void)
          * error, skip the latch, and report failure to this one caller only.
          * Outside the debugger the old behaviour stays -- a real controller
          * fault must still stop the worker instead of polling a dead core. */
-        if (!kdp_session_active()) {
+        if (!kdp_session_active() && !usb_panic_in_progress) {
             native.status.phase = QCOM_USB_DEBUG_IO_FAILED;
         } else {
             /* io_failed is just as one-way as phase, and it is the other half
@@ -5066,8 +5068,8 @@ size_t qcom_usb_debug_write(const void *bytes, size_t count)
 {
     uint64_t flags;
     size_t accepted = 0;
-    if (!bytes || !count || native.status.phase == QCOM_USB_DEBUG_DISABLED ||
-        native.status.phase == QCOM_USB_DEBUG_STOPPED) return 0;
+    if (!bytes || !count || (!usb_panic_in_progress && (native.status.phase == QCOM_USB_DEBUG_DISABLED ||
+        native.status.phase == QCOM_USB_DEBUG_STOPPED))) return 0;
     /* T131: with the second CDC data interface enabled, KDP bytes (serial
      * reply framing or KDPF net frames) go to pipe 1 instead of the console
      * backlog, so the two host handles never carry each other's traffic.
@@ -5106,6 +5108,13 @@ size_t qcom_usb_debug_write(const void *bytes, size_t count)
      * poll_owned(): no retry loop, no delay_us. If the controller really has
      * stopped, dwc3_poll() returns an error, poll_owned() flips the phase to
      * IO_FAILED, and the next call short-circuits on the phase check above. */
+    if (usb_panic_in_progress) {
+        if (!native.core_initialized) return accepted;
+        native.status.phase = QCOM_USB_DEBUG_ACTIVE;
+        native.status.io_failed = 0;
+        native.deadline_active = 0;
+        native.deadline_expired = 0;
+    }
     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !acquire(&flags)) return accepted;
     if (native.status.phase == QCOM_USB_DEBUG_ACTIVE) {
         (void)poll_owned();
@@ -5118,7 +5127,7 @@ size_t qcom_usb_debug_write(const void *bytes, size_t count)
          * delay_us() with interrupts already off and the other cores halted;
          * one poll per character is all the entry banner needs, and a stuck
          * controller must not turn every character into a 1 ms stall. */
-        if (usb_diag_enabled && !kdp_session_active() &&
+        if (usb_diag_enabled && !kdp_session_active() && !usb_panic_in_progress &&
             native.status.phase == QCOM_USB_DEBUG_ACTIVE && dwc3_ready(native.core)) {
             uint64_t start = counter();
             unsigned int attempts = 128u;
@@ -5655,6 +5664,20 @@ void qcom_usb_debug_panic_prepare(void)
     if (usb_diag_enabled && (native.status.phase == QCOM_USB_DEBUG_PREPARING ||
         (native.status.phase == QCOM_USB_DEBUG_NOT_INITIALIZED && usb_diag_checkpoint)))
         diag_reset(100u + 2u * usb_diag_checkpoint);
+    /* v9: panic output used to stop mid-string when a single transient
+     * dwc3_poll() error latched phase=IO_FAILED (because kdp_session_active()
+     * is false without a KDP session), or when a CPU halted by the debugger
+     * IPI left usb_busy held. Enter the non-latching debugger-equivalent poll
+     * mode for the remainder of the panic. */
+    __atomic_store_n(&usb_panic_in_progress, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&usb_log_buffer.busy, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&usb_busy, 0u, __ATOMIC_RELEASE);
+    if (native.core_initialized) {
+        native.status.phase = QCOM_USB_DEBUG_ACTIVE;
+        native.status.io_failed = 0;
+    }
+    native.deadline_active = 0;
+    native.deadline_expired = 0;
 }
 void qcom_usb_debug_panic_drain(void)
 {
@@ -5668,6 +5691,10 @@ void qcom_usb_debug_panic_drain(void)
         diag_reset(100u + 2u * usb_diag_checkpoint);
     /* panic_spin_forever can precede CPU-data initialization. Inactive USB
      * must not call cpu_number(), touch MMIO or acquire a guard in that case. */
+    if (usb_panic_in_progress && native.core_initialized) {
+        native.status.phase = QCOM_USB_DEBUG_ACTIVE;
+        native.status.io_failed = 0;
+    }
     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !acquire(&flags)) return;
     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE) goto out;
     {
@@ -5696,7 +5723,7 @@ void qcom_usb_debug_panic_drain(void)
             (void)dwc3_queue(native.core, text, bytes);
             marker_queued = dwc3_queue(native.core, end, sizeof(end) - 1) == sizeof(end) - 1;
         }
-        if (!poll_owned()) break;
+        if (!poll_owned() && !usb_panic_in_progress) break;
         if (marker_queued && dwc3_queued(native.core) == 0 &&
             soc_usb_buffer_pending(&usb_log_buffer) == 0) break;
         delay_us(0, 10);
