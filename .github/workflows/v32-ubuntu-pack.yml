@@ -53,16 +53,18 @@ jobs:
 
       - name: Run unmodified official pack script
         run: |
-          set -euo pipefail
+          set -uo pipefail
           python3 - <<'PYEOF'
-          import json, gzip, hashlib, subprocess
+          import sys, os, json, gzip, hashlib, subprocess, traceback
           from pathlib import Path
           
           root = Path.cwd()
           kit, uni, dev = root / 'kit', root / 'uni', root / 'device'
-          work = root / 'work-out' / 'perseus' / 'macos-27.3-26C5035r' / 'perseus_macos'
-          (work / 'kernel').mkdir(parents=True, exist_ok=True)
-          (work / 'runtime').mkdir(parents=True, exist_ok=True)
+          log_lines = []
+          def log(*a):
+              s = ' '.join(str(x) for x in a)
+              print(s, flush=True)
+              log_lines.append(s)
           
           def sha256(p):
               h = hashlib.sha256()
@@ -71,55 +73,82 @@ jobs:
                       h.update(b)
               return h.hexdigest()
           
-          kpath = work / 'kernel' / 'kernel.macho'
-          with gzip.open(kit / 'kernel.macho.gz', 'rb') as r, open(kpath, 'wb') as w:
-              while True:
-                  chunk = r.read(4*1024*1024)
-                  if not chunk:
-                      break
-                  w.write(chunk)
-          assert sha256(kpath) == 'b810966ae71ef5e1ed0bcfef1f24cded7c104005251acbbf023a0399b7f4a7f8', 'kernel sha256 mismatch'
+          rc = 0
+          try:
+              os.chdir(uni)
+              sys.path.insert(0, str(uni / 'scripts'))
+              from unixnu import cli, config
+              argv = ['build', 'payload', '-D', str(dev), '--out', str(root / 'work-out'), '--os', 'macos-27', '--unique-chip-id', '00000001']
+              ctx = config.Context(cli.parser().parse_args(argv))
+              work = Path(ctx.work)
+              log('CTX_WORK =', work)
+              (work / 'kernel').mkdir(parents=True, exist_ok=True)
+              (work / 'runtime').mkdir(parents=True, exist_ok=True)
           
-          info = json.loads((kit / 'inputs.json').read_text())
-          local_info = json.loads(json.dumps(info))
-          for key, val in info['inputs'].items():
-              cand = list(kit.glob(f'input_{key}_*'))
-              assert len(cand) == 1, (key, cand)
-              p = cand[0]
-              got = sha256(p)
-              assert got == val['sha256'], (key, got, val['sha256'])
-              local_info['inputs'][key]['path'] = str(p.resolve())
-              print(key, 'sha256 OK', got, p.name)
+              kpath = work / 'kernel' / 'kernel.macho'
+              with gzip.open(kit / 'kernel.macho.gz', 'rb') as r, open(kpath, 'wb') as w:
+                  while True:
+                      chunk = r.read(4*1024*1024)
+                      if not chunk:
+                          break
+                      w.write(chunk)
+              log('kernel sha256:', sha256(kpath))
+              assert sha256(kpath) == 'b810966ae71ef5e1ed0bcfef1f24cded7c104005251acbbf023a0399b7f4a7f8', 'kernel sha256 mismatch'
           
-          (work / 'runtime' / 'inputs.json').write_text(json.dumps(local_info, indent=2) + '\n')
-          (work / '.config').write_text(f"CONFIG_XNU_OWNER_DATA_VOLUME_UUID=\"{local_info['data_volume_uuid']}\"\n")
+              info = json.loads((kit / 'inputs.json').read_text())
+              local_info = json.loads(json.dumps(info))
+              for key, val in info['inputs'].items():
+                  cand = list(kit.glob(f'input_{key}_*'))
+                  assert len(cand) == 1, (key, cand)
+                  p = cand[0]
+                  got = sha256(p)
+                  assert got == val['sha256'], (key, got, val['sha256'])
+                  local_info['inputs'][key]['path'] = str(p.resolve())
+                  log(key, 'sha256 OK', got, p.name)
           
-          efi = kit / 'DarwinBoot.efi'
-          assert efi.is_file() and efi.read_bytes()[:2] == b'MZ'
-          out_dir = work / 'boot-v32'
-          cmd = [
-              'python3', str(dev / 'scripts/pack-perseus-darwinboot.py'),
-              '--unixnu', str(uni), '--device', str(dev), '--out', str(root / 'work-out'),
-              '--os', 'macos-27', '--unique-chip-id', '00000001',
-              '--darwinboot-efi', str(efi),
-              '--darwinboot-revision', 'e27fa7b0708023282b7bc9850e2b913efe96b51c',
-              '--output-dir', str(out_dir),
-          ]
-          print('RUNNING:', ' '.join(cmd), flush=True)
-          subprocess.run(cmd, cwd=uni, check=True)
+              (work / 'runtime' / 'inputs.json').write_text(json.dumps(local_info, indent=2) + '\n')
+              (work / '.config').write_text(f"CONFIG_XNU_OWNER_DATA_VOLUME_UUID=\"{local_info['data_volume_uuid']}\"\n")
           
-          img = out_dir / 'boot_perseus_v32_darwinboot.img'
-          man = json.loads((out_dir / 'manifest.json').read_text())
-          size = img.stat().st_size
-          digest = sha256(img)
-          print('RESULT_IMG_BYTES:', size)
-          print('RESULT_IMG_SHA256:', digest)
-          print('MATCHES_VM_IMAGE:', digest == 'bd7ec7fd739228917330f1c1c34325cf339af9446fc0c09df2ef1f1cb4ec191b')
-          assert size == man['boot_img_bytes'] and size <= 201326592
-          assert digest == man['boot_img_sha256']
-          assert man['darwinboot_revision'] == 'e27fa7b0708023282b7bc9850e2b913efe96b51c'
-          assert man['kernel_sha256'] == sha256(kpath)
-          (root / 'verified-ok.txt').write_text(f'{size}\n{digest}\n')
+              efi = kit / 'DarwinBoot.efi'
+              assert efi.is_file() and efi.read_bytes()[:2] == b'MZ'
+              out_dir = work / 'boot-v32'
+              cmd = [
+                  'python3', str(dev / 'scripts/pack-perseus-darwinboot.py'),
+                  '--unixnu', str(uni), '--device', str(dev), '--out', str(root / 'work-out'),
+                  '--os', 'macos-27', '--unique-chip-id', '00000001',
+                  '--darwinboot-efi', str(efi),
+                  '--darwinboot-revision', 'e27fa7b0708023282b7bc9850e2b913efe96b51c',
+                  '--output-dir', str(out_dir),
+              ]
+              log('RUNNING:', ' '.join(cmd))
+              p = subprocess.run(cmd, cwd=uni, capture_output=True, text=True)
+              log('PACK RC =', p.returncode)
+              log('=== STDOUT ===\n' + p.stdout[-12000:])
+              log('=== STDERR ===\n' + p.stderr[-12000:])
+              rc = p.returncode
+              if rc == 0:
+                  img = out_dir / 'boot_perseus_v32_darwinboot.img'
+                  man = json.loads((out_dir / 'manifest.json').read_text())
+                  size = img.stat().st_size
+                  digest = sha256(img)
+                  log('RESULT_IMG_BYTES:', size)
+                  log('RESULT_IMG_SHA256:', digest)
+                  log('MATCHES_VM_IMAGE:', digest == 'bd7ec7fd739228917330f1c1c34325cf339af9446fc0c09df2ef1f1cb4ec191b')
+                  assert size == man['boot_img_bytes'] and size <= 201326592
+                  assert digest == man['boot_img_sha256']
+                  assert man['darwinboot_revision'] == 'e27fa7b0708023282b7bc9850e2b913efe96b51c'
+                  assert man['kernel_sha256'] == sha256(kpath)
+                  (root / 'verified-ok.txt').write_text(f'{size}\n{digest}\n')
+          except Exception:
+              log('EXCEPTION:\n' + traceback.format_exc())
+              rc = 1
+          
+          full = '\n'.join(log_lines)
+          Path('/tmp/pack-step.log').write_text(full)
+          if rc != 0:
+              tail_txt = full[-4500:].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+              print('::error title=DIAG_UBUNTU_PACK::' + tail_txt, flush=True)
+          sys.exit(rc)
           PYEOF
 
       - name: Publish boot image to v32-boot-image branch
@@ -128,13 +157,15 @@ jobs:
           set -uo pipefail
           OUT_DIR="$PWD/work-out/perseus/macos-27.3-26C5035r/perseus_macos/boot-v32"
           STAGE=$(mktemp -d)
-          if [ -f "$OUT_DIR/boot_perseus_v32_darwinboot.img" ] && [ -f "$PWD/verified-ok.txt" ]; then
-            cp "$OUT_DIR/boot_perseus_v32_darwinboot.img" "$STAGE/"
-            cp "$OUT_DIR/manifest.json" "$STAGE/"
+          [ -f /tmp/pack-step.log ] && cp /tmp/pack-step.log "$STAGE/pack-step.log"
+          if [ -f "$PWD/verified-ok.txt" ]; then
+            IMG=$(find "$PWD/work-out" -name boot_perseus_v32_darwinboot.img | head -1)
+            MAN=$(dirname "$IMG")/manifest.json
+            cp "$IMG" "$STAGE/"
+            cp "$MAN" "$STAGE/manifest.json"
             echo "v32 official pack verified OK" > "$STAGE/README.txt"
           else
             echo "pack did not produce verified image" > "$STAGE/README.txt"
-            [ -d "$OUT_DIR" ] && cp -r "$OUT_DIR" "$STAGE/partial" || true
           fi
           cd "$STAGE"
           git init -q
