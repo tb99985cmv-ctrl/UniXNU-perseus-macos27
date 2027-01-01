@@ -376,155 +376,168 @@ if ARCH == 'arm64e':
         (out / 'RootLayout.h').write_text(rl_text.replace(old_gpt, new_gpt, 1))
 
     glue_cpp = out / 'PipaSourceStorageGlue.cpp'
-    glue_cpp.write_text(
-        '// SPDX-License-Identifier: BSD-2-Clause-Patent\n'
-        '#include <IOKit/IOBSD.h>\n'
-        '#include <IOKit/IOLib.h>\n'
-        '#include <IOKit/IOService.h>\n'
-        '#include <libkern/c++/OSDictionary.h>\n'
-        '#include <libkern/c++/OSIterator.h>\n'
-        '#include <libkern/c++/OSMetaClass.h>\n'
-        '#include <libkern/c++/OSNumber.h>\n'
-        '#include <libkern/c++/OSString.h>\n'
-        '#include <libkern/c++/OSSymbol.h>\n'
-        '#include <mach/kmod.h>\n'
-        '#include <sys/types.h>\n'
-        '#include <stdint.h>\n'
-        '#include <stddef.h>\n'
-        '#include <string.h>\n'
-        '\n'
-        'extern "C" {\n'
-        'extern kmod_info_t g_kernel_kmod_info;\n'
-        'extern kern_return_t OSKextLoadKextWithIdentifier(const char *);\n'
-        'extern int PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg);\n'
-        'extern volatile int native_ram_block_ready;\n'
-        'extern volatile uint64_t native_ram_block_bytes;\n'
-        'void pipa_ioblock_static_init(void) __asm__("__GLOBAL__sub_I_IOBlockStorageDevice.cpp");\n'
-        'void pipa_ufs_static_init(void) __asm__("__GLOBAL__sub_I_NativeUfs.cpp");\n'
-        'void pipa_ramblock_static_init(void) __asm__("__GLOBAL__sub_I_NativeRamBlock.cpp");\n'
-        '\n'
-        'const OSMetaClass *native_source_storage_parent(void) {\n'
-        '    const OSSymbol *sym = OSSymbol::withCStringNoCopy("IOBlockStorageDevice");\n'
-        '    const OSMetaClass *meta = sym ? OSMetaClass::getMetaClassWithName(sym) : nullptr;\n'
-        '    if (sym) sym->release();\n'
-        '    return meta ? meta : IOService::metaClass;\n'
-        '}\n'
-        '\n'
-        'static void kick_service_matching(OSDictionary *matching) {\n'
-        '    if (!matching) return;\n'
-        '    IOService *svc = IOService::copyMatchingService(matching);\n'
-        '    matching->release();\n'
-        '    if (svc) {\n'
-        '        svc->registerService();\n'
-        '        svc->release();\n'
-        '    }\n'
-        '}\n'
-        '\n'
-        'void pipa_source_storage_probe(void) {\n'
-        '    static int registered;\n'
-        '    if (registered) return;\n'
-        '    registered = 1;\n'
-        '    kern_return_t kext = OSKextLoadKextWithIdentifier("com.apple.iokit.IOStorageFamily");\n'
-        '    void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);\n'
-        '    if (!handle) {\n'
-        '        IOLog("PipaSourceStorage: preModLoad failed (IOStorageFamily=%d)\\n", kext);\n'
-        '        return;\n'
-        '    }\n'
-        '    pipa_ioblock_static_init();\n'
-        '    pipa_ufs_static_init();\n'
-        '    pipa_ramblock_static_init();\n'
-        '    kern_return_t post = OSMetaClass::postModLoad(handle);\n'
-        '    IOLog("PipaSourceStorage: IOStorageFamily=%d postModLoad=%d\\n", kext, post);\n'
-        '    if (post == KERN_SUCCESS) {\n'
-        '        kick_service_matching(IOService::serviceMatching("IOPlatformExpertDevice"));\n'
-        '        kick_service_matching(IOService::nameMatching("ufshc"));\n'
-        '        IOService *res = IOService::getResourceService();\n'
-        '        OSObject *obj = OSMetaClass::allocClassWithName("NativeRamBlock");\n'
-        '        IOService *ram = OSDynamicCast(IOService, obj);\n'
-        '        int ram_started = 0;\n'
-        '        if (ram && res && ram->init() && ram->attach(res)) {\n'
-        '            ram_started = ram->start(res) ? 1 : 0;\n'
-        '            if (!ram_started) ram->detach(res);\n'
-        '        }\n'
-        '        if (obj) obj->release();\n'
-        '        IOLog("PipaSourceStorage: NativeRamBlock start=%d ram_ready=%d ram_bytes=%llu\\n",\n'
-        '              ram_started, native_ram_block_ready, (unsigned long long)native_ram_block_bytes);\n'
-        '    }\n'
-        '}\n'
-        '\n'
-        '__attribute__((weak)) int native_verified_block_root_authorized(dev_t device) {\n'
-        '    (void)device;\n'
-        '    int noverify = 0;\n'
-        '    if (PE_parse_boot_argn("native-ufs-root-noverify", &noverify, sizeof(noverify)) && noverify) {\n'
-        '        return 1;\n'
-        '    }\n'
-        '    return 0;\n'
-        '}\n'
-        '__attribute__((weak)) int native_verified_block_manifest_sha384(dev_t device, const char *uuid, uint8_t digest[48]) {\n'
-        '    (void)device;\n'
-        '    if (digest) { for (int i = 0; i < 48; ++i) digest[i] = 0; }\n'
-        '    int noverify = 0;\n'
-        '    if (PE_parse_boot_argn("native-ufs-root-noverify", &noverify, sizeof(noverify)) && noverify) {\n'
-        '        if (digest && uuid) {\n'
-        '            size_t len = strlen(uuid);\n'
-        '            for (size_t i = 0; i < 48; ++i) digest[i] = static_cast<uint8_t>(len ? uuid[i % len] : (i + 1));\n'
-        '        }\n'
-        '        return 1;\n'
-        '    }\n'
-        '    return 0;\n'
-        '}\n'
-        '__attribute__((weak)) int native_verified_block_volume_device(const char *uuid, dev_t *device, char *path, size_t size) {\n'
-        '    if (!uuid || !device || !path || size < 6 || strlen(uuid) != 36) return 0;\n'
-        '    *device = static_cast<dev_t>(-1);\n'
-        '    path[0] = \'\\0\';\n'
-        '    for (unsigned attempt = 0; attempt < 50; ++attempt) {\n'
-        '        OSDictionary *matching = IOService::serviceMatching("IOMedia");\n'
-        '        OSDictionary *properties = OSDictionary::withCapacity(1);\n'
-        '        OSString *wanted = OSString::withCString(uuid);\n'
-        '        if (!matching || !properties || !wanted) {\n'
-        '            if (wanted) wanted->release();\n'
-        '            if (properties) properties->release();\n'
-        '            if (matching) matching->release();\n'
-        '            return 0;\n'
-        '        }\n'
-        '        bool ready = properties->setObject("UUID", wanted) && matching->setObject("IOPropertyMatch", properties);\n'
-        '        wanted->release(); properties->release();\n'
-        '        OSIterator *iterator = ready ? IOService::getMatchingServices(matching) : nullptr;\n'
-        '        matching->release();\n'
-        '        if (!iterator) { IOSleep(100); continue; }\n'
-        '        unsigned matches = 0;\n'
-        '        bool authenticated = false;\n'
-        '        dev_t candidate = static_cast<dev_t>(-1);\n'
-        '        char candidatePath[64] = {};\n'
-        '        while (OSObject *object = iterator->getNextObject()) {\n'
-        '            IOService *media = OSDynamicCast(IOService, object);\n'
-        '            if (!media) continue;\n'
-        '            if (++matches != 1) { authenticated = false; break; }\n'
-        '            OSString *identity = OSDynamicCast(OSString, media->getProperty("UUID"));\n'
-        '            OSString *name = OSDynamicCast(OSString, media->getProperty(kIOBSDNameKey));\n'
-        '            OSNumber *mjr = OSDynamicCast(OSNumber, media->getProperty(kIOBSDMajorKey));\n'
-        '            OSNumber *mnr = OSDynamicCast(OSNumber, media->getProperty(kIOBSDMinorKey));\n'
-        '            if (!identity || strcmp(identity->getCStringNoCopy(), uuid) || !name || !mjr || !mnr ||\n'
-        '                !name->getLength() || name->getLength() >= sizeof(candidatePath) - 6 || name->getLength() >= size - 6 ||\n'
-        '                mjr->unsigned64BitValue() > 255 || mnr->unsigned64BitValue() > 0xffffff) continue;\n'
-        '            candidate = static_cast<dev_t>(makedev(mjr->unsigned32BitValue(), mnr->unsigned32BitValue()));\n'
-        '            if (!native_verified_block_root_authorized(candidate)) continue;\n'
-        '            snprintf(candidatePath, sizeof(candidatePath), "/dev/%s", name->getCStringNoCopy());\n'
-        '            authenticated = true;\n'
-        '        }\n'
-        '        iterator->release();\n'
-        '        if (authenticated && matches == 1) {\n'
-        '            *device = candidate;\n'
-        '            strlcpy(path, candidatePath, size);\n'
-        '            return 1;\n'
-        '        }\n'
-        '        if (matches > 1) return 0;\n'
-        '        IOSleep(100);\n'
-        '    }\n'
-        '    return 0;\n'
-        '}\n'
-        '}\n'
-    )
+    glue_cpp.write_text(r'''// SPDX-License-Identifier: BSD-2-Clause-Patent
+#include <IOKit/IOBSD.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOService.h>
+#include <libkern/c++/OSDictionary.h>
+#include <libkern/c++/OSIterator.h>
+#include <libkern/c++/OSMetaClass.h>
+#include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSString.h>
+#include <libkern/c++/OSSymbol.h>
+#include <mach/kmod.h>
+#include <sys/types.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+
+extern "C" {
+extern kmod_info_t g_kernel_kmod_info;
+extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
+extern int PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg);
+extern volatile int native_ram_block_ready;
+extern volatile uint64_t native_ram_block_bytes;
+extern volatile uint32_t native_ufs_root_step;
+extern const char *volatile native_ufs_root_failure;
+extern volatile uint32_t native_ufs_blocks_published;
+void pipa_ioblock_static_init(void) __asm__("__GLOBAL__sub_I_IOBlockStorageDevice.cpp");
+void pipa_ufs_static_init(void) __asm__("__GLOBAL__sub_I_NativeUfs.cpp");
+void pipa_ramblock_static_init(void) __asm__("__GLOBAL__sub_I_NativeRamBlock.cpp");
+
+const OSMetaClass *native_source_storage_parent(void) {
+    const OSSymbol *sym = OSSymbol::withCStringNoCopy("IOBlockStorageDevice");
+    const OSMetaClass *meta = sym ? OSMetaClass::getMetaClassWithName(sym) : nullptr;
+    if (sym) sym->release();
+    return meta ? meta : IOService::metaClass;
+}
+
+
+void pipa_source_storage_probe(void) {
+    static int registered;
+    if (registered) return;
+    registered = 1;
+    kern_return_t kext = OSKextLoadKextWithIdentifier("com.apple.iokit.IOStorageFamily");
+    void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+    if (!handle) {
+        IOLog("PipaSourceStorage: preModLoad failed (IOStorageFamily=%d)\n", kext);
+        return;
+    }
+    pipa_ioblock_static_init();
+    pipa_ufs_static_init();
+    pipa_ramblock_static_init();
+    kern_return_t post = OSMetaClass::postModLoad(handle);
+    IOLog("PipaSourceStorage: IOStorageFamily=%d postModLoad=%d\n", kext, post);
+    if (post == KERN_SUCCESS) {
+        // Official UniXNU-sheng SourceStorage.cpp pattern: explicit attach/start on the root platform provider.
+        kern_return_t apfs_kext = OSKextLoadKextWithIdentifier("com.apple.filesystems.apfs");
+        OSDictionary *pm = IOService::serviceMatching("IOPlatformExpertDevice");
+        IOService *provider = pm ? IOService::waitForMatchingService(pm, 5000000000ULL) : nullptr;
+        int ufs_started = 0;
+        const char *step = "provider-unavailable";
+        if (provider) {
+            OSObject *uobj = OSMetaClass::allocClassWithName("NativeUfs");
+            IOService *ufs = OSDynamicCast(IOService, uobj);
+            if (ufs) {
+                if (!ufs->init()) step = "init";
+                else if (!ufs->attach(provider)) step = "attach";
+                else if (!ufs->start(provider)) step = "start";
+                else { step = "ok"; ufs_started = 1; }
+            } else step = "allocClassWithName";
+            if (uobj) uobj->release();
+            provider->release();
+        }
+        IOLog("PipaSourceStorage: explicit UFS ok=%d step=%s apfs=%d root_step=%u published=%u why=%s\n",
+              ufs_started, step, apfs_kext, (unsigned)native_ufs_root_step,
+              (unsigned)native_ufs_blocks_published,
+              native_ufs_root_failure ? native_ufs_root_failure : "none");
+        IOService *res = IOService::getResourceService();
+        OSObject *obj = OSMetaClass::allocClassWithName("NativeRamBlock");
+        IOService *ram = OSDynamicCast(IOService, obj);
+        int ram_started = 0;
+        if (ram && res && ram->init() && ram->attach(res)) {
+            ram_started = ram->start(res) ? 1 : 0;
+            if (!ram_started) ram->detach(res);
+        }
+        if (obj) obj->release();
+        IOLog("PipaSourceStorage: NativeRamBlock start=%d ram_ready=%d ram_bytes=%llu\n",
+              ram_started, native_ram_block_ready, (unsigned long long)native_ram_block_bytes);
+    }
+}
+
+__attribute__((weak)) int native_verified_block_root_authorized(dev_t device) {
+    (void)device;
+    int noverify = 0;
+    if (PE_parse_boot_argn("native-ufs-root-noverify", &noverify, sizeof(noverify)) && noverify) {
+        return 1;
+    }
+    return 0;
+}
+__attribute__((weak)) int native_verified_block_manifest_sha384(dev_t device, const char *uuid, uint8_t digest[48]) {
+    (void)device;
+    if (digest) { for (int i = 0; i < 48; ++i) digest[i] = 0; }
+    int noverify = 0;
+    if (PE_parse_boot_argn("native-ufs-root-noverify", &noverify, sizeof(noverify)) && noverify) {
+        if (digest && uuid) {
+            size_t len = strlen(uuid);
+            for (size_t i = 0; i < 48; ++i) digest[i] = static_cast<uint8_t>(len ? uuid[i % len] : (i + 1));
+        }
+        return 1;
+    }
+    return 0;
+}
+__attribute__((weak)) int native_verified_block_volume_device(const char *uuid, dev_t *device, char *path, size_t size) {
+    if (!uuid || !device || !path || size < 6 || strlen(uuid) != 36) return 0;
+    *device = static_cast<dev_t>(-1);
+    path[0] = '\0';
+    for (unsigned attempt = 0; attempt < 50; ++attempt) {
+        OSDictionary *matching = IOService::serviceMatching("IOMedia");
+        OSDictionary *properties = OSDictionary::withCapacity(1);
+        OSString *wanted = OSString::withCString(uuid);
+        if (!matching || !properties || !wanted) {
+            if (wanted) wanted->release();
+            if (properties) properties->release();
+            if (matching) matching->release();
+            return 0;
+        }
+        bool ready = properties->setObject("UUID", wanted) && matching->setObject("IOPropertyMatch", properties);
+        wanted->release(); properties->release();
+        OSIterator *iterator = ready ? IOService::getMatchingServices(matching) : nullptr;
+        matching->release();
+        if (!iterator) { IOSleep(100); continue; }
+        unsigned matches = 0;
+        bool authenticated = false;
+        dev_t candidate = static_cast<dev_t>(-1);
+        char candidatePath[64] = {};
+        while (OSObject *object = iterator->getNextObject()) {
+            IOService *media = OSDynamicCast(IOService, object);
+            if (!media) continue;
+            if (++matches != 1) { authenticated = false; break; }
+            OSString *identity = OSDynamicCast(OSString, media->getProperty("UUID"));
+            OSString *name = OSDynamicCast(OSString, media->getProperty(kIOBSDNameKey));
+            OSNumber *mjr = OSDynamicCast(OSNumber, media->getProperty(kIOBSDMajorKey));
+            OSNumber *mnr = OSDynamicCast(OSNumber, media->getProperty(kIOBSDMinorKey));
+            if (!identity || strcmp(identity->getCStringNoCopy(), uuid) || !name || !mjr || !mnr ||
+                !name->getLength() || name->getLength() >= sizeof(candidatePath) - 6 || name->getLength() >= size - 6 ||
+                mjr->unsigned64BitValue() > 255 || mnr->unsigned64BitValue() > 0xffffff) continue;
+            candidate = static_cast<dev_t>(makedev(mjr->unsigned32BitValue(), mnr->unsigned32BitValue()));
+            if (!native_verified_block_root_authorized(candidate)) continue;
+            snprintf(candidatePath, sizeof(candidatePath), "/dev/%s", name->getCStringNoCopy());
+            authenticated = true;
+        }
+        iterator->release();
+        if (authenticated && matches == 1) {
+            *device = candidate;
+            strlcpy(path, candidatePath, size);
+            return 1;
+        }
+        if (matches > 1) return 0;
+        IOSleep(100);
+    }
+    return 0;
+}
+}
+''')
 
     objcopy_str = shutil.which('llvm-objcopy')
     if objcopy_str:
