@@ -11,7 +11,7 @@ import hmac
 import struct
 from pathlib import Path
 
-SM = '__ZL16smmuBypassStreamtR11OSSharedPtrI11IOMemoryMapEPjyy'
+SM = '__ZL16smmuBypassStreamtR11OSSharedPtrI11IOMemoryMapEPjyy'  # noqa: F841 (symbol retained for reference)
 
 
 def b_insn(src_va: int, dst_va: int, link: bool = False) -> bytes:
@@ -34,7 +34,7 @@ UDOT_NEW_HEX = [
     '0058204e2158204e4258204e6358204e00bc214e42bc234e00bc224e0028206e0028606e0028a06e00b8f15e0800669e09408052200108cb1f2003d51f2003d51f2003d51f2003d51f2003d51f2003d51f2003d51f2003d5',
     '01e4006f0258200e41b8310e1f2003d5',
 ]
-CAVE_TEMPLATE_HEX = 'f40300aa882640b909791c53290500112a0080524921c91a0b1d00128c2240b98c1d00120d1080529f010d6b8c318d1a06008052df000c6b82040054cd741e538e020d8bcd0148b9cd03f836ae791053efff8f52ee012e0aaf011852ce010f0adf3d0072e1020054ce741e538f020e8bee014cb9cf1d00124f020034ff010b6b0202005430010f0b10ce74d39102108b300240b970010037e60300b9ef0700b9e90b00b9ed0f00b9ee1300b930008052f0570039f0530039ff0f00f913981a14c6040011dcffff1785971a14'
+
 
 class Kernel:
     def __init__(self, path: Path):
@@ -112,26 +112,6 @@ class Kernel:
             self.data[pos:pos + len(old_seq)] = new_seq
             print(f'patched udot block {idx} at fileoff {hex(pos)}')
 
-    def apply_smmu_hook(self, cave_template):
-        smmu = self.find_sym(SM, [(0xF0, 'f40300aa')])
-        vecs = self.find_sym('_ExceptionVectorsBase')
-        # Find an all-NOP run starting inside [_ExceptionVectorsBase+0x500, +0x800), size >= 0xD0
-        cave_va = None
-        for cand_off in range(0x500, 0x800, 4):
-            cand_va = vecs + cand_off
-            if all(self.word_at(cand_va + i * 4) == b'\x1f\x20\x03\xd5' for i in range(0xD0 // 4)):
-                cave_va = cand_va
-                break
-        assert cave_va is not None, 'no suitable NOP cave near _ExceptionVectorsBase'
-        assert self.word_at(smmu + 0x320) is not None and self.word_at(smmu + 0xF4) is not None
-        cave = bytearray(cave_template)
-        cave[0xBC:0xC0] = b_insn(cave_va + 0xBC, smmu + 0x320)
-        cave[0xC8:0xCC] = b_insn(cave_va + 0xC8, smmu + 0xF4)
-        for i in range(0, 0xCC, 4):
-            self.put_word(cave_va + i, bytes(cave[i:i + 4]))
-        self.put_word(smmu + 0xF0, b_insn(smmu + 0xF0, cave_va))
-        print(f'patched smmuBypassStream+0xf0 -> cave {hex(cave_va)} (vecs+{hex(cave_va - vecs)})')
-
     def seal_fips(self):
         data = self.data
         ncmds = struct.unpack_from('<I', data, 16)[0]
@@ -203,8 +183,8 @@ def main():
     k.apply_udot_fixes(list(zip([bytes.fromhex(h) for h in CANONICAL_UDOT_OLD_HEX],
                                 [bytes.fromhex(h) for h in UDOT_NEW_HEX])))
 
-    # 3) SMMU bypass stream hook into verified NOP cave near _ExceptionVectorsBase
-    k.apply_smmu_hook(bytes.fromhex(CAVE_TEMPLATE_HEX))
+    # 3) SMMU bypass is handled by C++ SmmuTakeover.h/planUfsSmmuFirmware (UFS_STREAM_MASK=0x000f);
+    # the legacy exception-vector NOP cave hook used stale smmuBypassStream+0x320/+0xF4 offsets and is removed.
 
     # 4) FIPS HMAC seal
     n_sealed = k.seal_fips()

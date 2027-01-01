@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from kernel_target import ARCH, TRIPLE, check_object
+from kernel_target import ARCH, IOS_VERSION, TRIPLE, check_object
 
 DEVICE = Path(os.environ['UNIXNU_DEVICE']).expanduser() if os.environ.get('UNIXNU_DEVICE') else ROOT
 source = next(
@@ -81,6 +81,64 @@ def compile_one(src: Path, dst: Path, extra_flags: list[str]) -> None:
     if res.returncode:
         raise SystemExit(f'{src}:\n' + res.stdout[:4000])
     check_object(dst.read_bytes(), src.stem)
+
+
+def compile_late_init(src: Path, extra_flags: list[str]) -> Path:
+    """Compile src, then move its __GLOBAL__sub_I_* constructor out of __mod_init_func.
+
+    Same rewrite as upstream UniXNU-pipa build-pipa-ufs.py: llvm-objcopy cannot
+    --remove-section on Mach-O, so drop the __mod_init_func entry on the assembly
+    and globalize the constructor for PipaSourceStorageGlue to call explicitly
+    after IOStorageFamily has been loaded.
+    """
+    sym = f'__GLOBAL__sub_I_{src.name}'
+    raw_s = out / f'{src.stem}-late.s'
+    late_s = out / f'{src.stem}.late.s'
+    late_obj = out / f'{src.stem}.late.o'
+
+    cmd_s = build_cxx_cmd(src, raw_s, extra_flags)
+    cmd_s = ['-S' if arg == '-c' else arg for arg in cmd_s]
+    res = subprocess.run(cmd_s, cwd=record['directory'], stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True)
+    (out / f'{src.stem}.late-compile.log').write_text(res.stdout)
+    if res.returncode:
+        raise SystemExit(f'{src} (late -S):\n' + res.stdout[:4000])
+
+    lines = raw_s.read_text(encoding='utf-8').splitlines()
+    out_lines: list[str] = []
+    in_mod_init = False
+    removed_refs = 0
+    globalized = 0
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith('.section') and '__mod_init_func' in stripped:
+            in_mod_init = True
+            continue
+        if in_mod_init:
+            if stripped.startswith(('.section', '.subsections_via_symbols', '.text', '.data', '.const')):
+                in_mod_init = False
+            else:
+                if sym in stripped:
+                    removed_refs += 1
+                continue
+        if stripped.startswith(f'{sym}:'):
+            out_lines.append(f'\t.globl\t{sym}')
+            globalized += 1
+        out_lines.append(line)
+
+    if globalized != 1 or removed_refs != 1:
+        raise SystemExit(
+            f'late-init rewrite failed for {src.name}: globalized={globalized} removed_refs={removed_refs}')
+    late_s.write_text('\n'.join(out_lines) + '\n', encoding='utf-8')
+
+    asm_cmd = ['xcrun', 'clang', '-target', TRIPLE, '-arch', ARCH,
+               f'-miphoneos-version-min={IOS_VERSION}', '-c', str(late_s), '-o', str(late_obj)]
+    res = subprocess.run(asm_cmd, cwd=record['directory'], stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True)
+    (out / f'{src.stem}.late-assemble.log').write_text(res.stdout)
+    if res.returncode:
+        raise SystemExit(f'{src} (late assemble):\n' + res.stdout[:4000])
+    return late_obj
 
 
 ufs_flags = [
@@ -386,6 +444,7 @@ if ARCH == 'arm64e':
     glue_cpp.write_text(r'''// SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <IOKit/IOBSD.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSIterator.h>
@@ -420,6 +479,16 @@ const OSMetaClass *native_source_storage_parent(void) {
 }
 
 
+static void kick_service_matching(OSDictionary *matching) {
+    if (!matching) return;
+    IOService *svc = IOService::copyMatchingService(matching);
+    matching->release();
+    if (svc) {
+        svc->registerService();
+        svc->release();
+    }
+}
+
 void pipa_source_storage_probe(void) {
     static int registered;
     if (registered) return;
@@ -436,40 +505,12 @@ void pipa_source_storage_probe(void) {
     kern_return_t post = OSMetaClass::postModLoad(handle);
     IOLog("PipaSourceStorage: IOStorageFamily=%d postModLoad=%d\n", kext, post);
     if (post == KERN_SUCCESS) {
-        // Official UniXNU-sheng SourceStorage.cpp pattern: explicit attach/start on the root platform provider.
+        // Upstream UniXNU-pipa macOS sequence: kick platform matching, start NativeRamBlock
+        // before NativeUfs (so PackedRAMDisk is live for Data), then run full NativeUfs lifecycle.
         kern_return_t apfs_kext = OSKextLoadKextWithIdentifier("com.apple.filesystems.apfs");
-        OSDictionary *pm = IOService::serviceMatching("IOPlatformExpertDevice");
-        // Non-blocking lookup: thread-blocking waits (waitForMatchingService/IOSleep) never wake on
-        // perseus at this bring-up stage because timer interrupt delivery to sleeping threads is unavailable.
-        IOService *provider = pm ? IOService::copyMatchingService(pm) : nullptr;
-        if (pm) pm->release();
-        IOLog("PipaSourceStorage: nonblocking provider=%p apfs=%d\n", (void *)provider, apfs_kext);
-        int ufs_started = 0;
-        const char *step = "provider-unavailable";
-        if (provider) {
-            OSObject *uobj = OSMetaClass::allocClassWithName("NativeUfs");
-            IOService *ufs = OSDynamicCast(IOService, uobj);
-            if (ufs) {
-                IOLog("PipaSourceStorage: step init\n");
-                if (!ufs->init()) step = "init";
-                else {
-                    IOLog("PipaSourceStorage: step attach\n");
-                    if (!ufs->attach(provider)) step = "attach";
-                    else {
-                        IOLog("PipaSourceStorage: step start\n");
-                        if (!ufs->start(provider)) step = "start";
-                        else { step = "ok"; ufs_started = 1; }
-                    }
-                }
-            } else step = "allocClassWithName";
-            IOLog("PipaSourceStorage: after ufs start step=%s step_no_ret\n", step);
-            if (uobj) uobj->release();
-            provider->release();
-        }
-        IOLog("PipaSourceStorage: explicit UFS ok=%d step=%s apfs=%d root_step=%u published=%u why=%s\n",
-              ufs_started, step, apfs_kext, (unsigned)native_ufs_root_step,
-              (unsigned)native_ufs_blocks_published,
-              native_ufs_root_failure ? native_ufs_root_failure : "none");
+        (void)apfs_kext;
+        kick_service_matching(IOService::serviceMatching("IOPlatformExpertDevice"));
+        kick_service_matching(IOService::nameMatching("ufshc"));
         IOService *res = IOService::getResourceService();
         OSObject *obj = OSMetaClass::allocClassWithName("NativeRamBlock");
         IOService *ram = OSDynamicCast(IOService, obj);
@@ -481,6 +522,60 @@ void pipa_source_storage_probe(void) {
         if (obj) obj->release();
         IOLog("PipaSourceStorage: NativeRamBlock start=%d ram_ready=%d ram_bytes=%llu\n",
               ram_started, native_ram_block_ready, (unsigned long long)native_ram_block_bytes);
+
+        IOPlatformExpert *platform = IOService::getPlatform();
+        IOService *rootNub = platform ? platform->getProvider() : nullptr;
+        bool releaseRoot = false;
+        if (!rootNub || !OSDynamicCast(IOPlatformExpertDevice, rootNub)) {
+            // NativeUfs::start requires an IOPlatformExpertDevice provider explicitly.
+            if (releaseRoot && rootNub) rootNub->release();
+            rootNub = nullptr;
+            releaseRoot = false;
+            OSDictionary *m = IOService::serviceMatching("IOPlatformExpertDevice");
+            if (m) {
+                rootNub = IOService::copyMatchingService(m);
+                m->release();
+                releaseRoot = (rootNub != nullptr);
+            }
+        }
+        OSObject *uobj = OSMetaClass::allocClassWithName("NativeUfs");
+        IOService *ufs = OSDynamicCast(IOService, uobj);
+        int ufs_probed = 0, ufs_attached = 0, ufs_started = 0;
+        SInt32 probeScore = 0;
+        if (ufs && rootNub && ufs->init()) {
+            ufs_probed = ufs->probe(rootNub, &probeScore) ? 1 : 0;
+            if (!ufs_probed) {
+                // Fallback root provider (IOPlatformExpertDevice matches NativeUfs::probe directly).
+                OSDictionary *m = IOService::serviceMatching("IOPlatformExpertDevice");
+                IOService *altRoot = m ? IOService::copyMatchingService(m) : nullptr;
+                if (m) m->release();
+                if (altRoot && altRoot != rootNub) {
+                    ufs_probed = ufs->probe(altRoot, &probeScore) ? 1 : 0;
+                    if (ufs_probed) {
+                        if (releaseRoot) rootNub->release();
+                        rootNub = altRoot;
+                        releaseRoot = true;
+                    } else {
+                        altRoot->release();
+                    }
+                } else if (altRoot) {
+                    altRoot->release();
+                }
+            }
+            if (ufs_probed) {
+                ufs_attached = ufs->attach(rootNub) ? 1 : 0;
+                if (ufs_attached) {
+                    ufs_started = ufs->start(rootNub) ? 1 : 0;
+                    if (!ufs_started) ufs->detach(rootNub);
+                }
+            }
+        }
+        if (uobj && !ufs_started) uobj->release();
+        if (releaseRoot && rootNub) rootNub->release();
+        IOLog("PipaSourceStorage: NativeUfs root=%p probe=%d attach=%d start=%d step=%u published=%u why=%s\n",
+              rootNub, ufs_probed, ufs_attached, ufs_started, (unsigned)native_ufs_root_step,
+              (unsigned)native_ufs_blocks_published,
+              native_ufs_root_failure ? native_ufs_root_failure : "ok");
     }
 }
 
@@ -558,14 +653,6 @@ __attribute__((weak)) int native_verified_block_volume_device(const char *uuid, 
 }
 ''')
 
-    objcopy_str = shutil.which('llvm-objcopy')
-    if objcopy_str:
-        objcopy = Path(objcopy_str)
-    elif os.environ.get('UNIXNU_TOOLCHAIN') and (Path(os.environ['UNIXNU_TOOLCHAIN']) / 'bin/llvm-objcopy').is_file():
-        objcopy = Path(os.environ['UNIXNU_TOOLCHAIN']) / 'bin/llvm-objcopy'
-    else:
-        objcopy = Path(subprocess.check_output(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin/llvm-objcopy'
-
     ram_cpp_src = ROOT / 'drivers/RamBlock/NativeRamBlock.cpp'
     if not ram_cpp_src.is_file():
         sys.exit(f'build-pipa-ufs: missing {ram_cpp_src}')
@@ -608,18 +695,11 @@ __attribute__((weak)) int native_verified_block_volume_device(const char *uuid, 
         (ram_cpp, [*osx_flags, '-I', str(ram_cpp_src.parent)], True),
         (glue_cpp, [], False),
     ):
-        obj = out / f'{src.stem}.o'
-        compile_one(src, obj, extra)
         if late_stage:
-            late_obj = out / f'{src.stem}.late.o'
-            subprocess.run([
-                str(objcopy),
-                '--remove-section=__DATA,__mod_init_func',
-                f'--globalize-symbol=__GLOBAL__sub_I_{src.name}',
-                str(obj), str(late_obj),
-            ], check=True)
-            objects.append(late_obj)
+            objects.append(compile_late_init(src, extra))
         else:
+            obj = out / f'{src.stem}.o'
+            compile_one(src, obj, extra)
             objects.append(obj)
 else:
     destination = out / 'NativeUfs.o'

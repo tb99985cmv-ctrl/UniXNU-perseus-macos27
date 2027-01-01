@@ -53,28 +53,63 @@ kernel = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.u
 [payload]
 volume = "PERSEUSESP"
 dram_size = "0xf0000000"
-size_mib = 64
+# FAT holds kernel.macho (~166 MiB) + packed Data seed + trust bundle + boot-shim addon.
+size_mib = 256
+# UniXNU menu boots default entry immediately without keyboard/display input.
+timeout = 0
+# Official DarwinBoot handoff (type="xnu" via UniXNU menu), not cdchand.efi.
+# native-ufs-probe=0 enters startRootUnverified (no survey/root-check panic branch).
+# sheng-data-persist=2 + data-reset=1 initialises the UFS Data store overlay on first boot
+# (after UFS Data persistence is confirmed, drop data-reset=1 so Data survives reboots).
 kernel_args = [
   "debug=0x14e",
   "serial=3",
+  "keepsyms=1",
+  "wdt=-1",
   "sw-pac=canonical",
   "sw-pac-rewrite=1",
   "cs-lazy=1",
   "smp=1",
   "cpus=8",
-  "timebase-hz=19200000",
+  "armcpu-self-ipi=1",
+  "kt_fixed_zones=120",
+  "-no_slto_panic",
+  "use_contiguous_hint=0",
+  "timebase-hz=24000000",
   "timebase-user=1",
   "apfs-boot-shim=1",
   "acm_fastsim=1",
   "native-ufs-root=1",
   "native-ufs-root-noverify=1",
-  "kt_fixed_zones=120",
-  "use_contiguous_hint=0",
+  "native-ufs-probe=0",
+  "sheng-data-persist=2",
+  "data-reset=1",
+  "sheng-disable-watchdogd=1",
+  "validation_disables=0x11040",
+  "qcom-usb-debug=1",
+  "qcom-usb-ctl=1",
+  "-v",
 ]
+
+# Official UniXNU runtime inputs (same builder as macos-27.3-26C5035r boards):
+# packed Data seed via make-macos-data-seed.py + apfs_boot_util boot shim + owner trust bundle,
+# without compiling a GPU Metal plugin (perseus desktop bring-up uses bootshim overlay only).
+[payload.runtime]
+tool = "scripts/build-boot-runtime.py"
+target = "macos27"
+build = "26C5035r"
+gpu_addon = false
+boot_shims = true
+airplay_sw_encoder = false
+data_seed_tool = "scripts/make-macos-data-seed.py"
+skip_setup = true
+data_gib = 16
+trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
 
 # macOS 27.3 ADT / DarwinBoot memory-window parameters (derived from upstream perseus board.toml and pipa macOS 27.3 os_overrides).
 [payload.adt]
 chip_id = "6050"
+packed_data_ramdisk = true
 owned_memory_size = "0xe0000000"
 owned_memory_excluded_ranges = 64
 loader_inputs = true
