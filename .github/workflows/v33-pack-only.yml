@@ -1,0 +1,345 @@
+name: v33-pack-only-from-built-kernel
+'on':
+  push:
+    branches:
+    - perseus-v33-pack-diag
+    paths:
+    - .github/workflows/v33-pack-only.yml
+  workflow_dispatch: {}
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: v33-pack-only
+  cancel-in-progress: true
+env:
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+  HOMEBREW_NO_INSTALL_CLEANUP: '1'
+  HOMEBREW_NO_ENV_HINTS: '1'
+defaults:
+  run:
+    shell: bash
+jobs:
+  pack:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    env:
+      TARGET_ID: perseus-macos-27.3
+      OS_FLAG: macos-27
+      OS_PROFILE: macos-27.3-26C5035r
+      DEFCONFIG: perseus_macos_defconfig
+    steps:
+    - name: Checkout perseus device repository
+      uses: actions/checkout@v4
+      with:
+        path: device
+        ref: perseus-v33-software-aes
+        fetch-depth: 1
+    - name: Set up Python 3.13
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.13'
+    - name: Select Xcode and install build tools
+      env:
+        XCODE_INPUT: auto
+      run: |
+        set -euo pipefail
+        if [ -z "$XCODE_INPUT" ] || [ "$XCODE_INPUT" = "auto" ]; then
+          if [ -d /Applications/Xcode_26.6.app ]; then
+            XCODE_APP="/Applications/Xcode_26.6.app"
+          else
+            XCODE_APP=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          fi
+        else
+          XCODE_APP="/Applications/Xcode_${XCODE_INPUT}.app"
+        fi
+        if [ -z "$XCODE_APP" ] || [ ! -d "$XCODE_APP" ]; then
+          echo "Xcode not found: $XCODE_APP" >&2
+          ls -d /Applications/Xcode*.app || true
+          exit 1
+        fi
+        DEV_DIR="$XCODE_APP/Contents/Developer"
+        echo "Using $XCODE_APP"
+        sudo xcode-select -s "$DEV_DIR"
+        echo "DEVELOPER_DIR=$DEV_DIR" >> "$GITHUB_ENV"
+        export DEVELOPER_DIR="$DEV_DIR"
+        xcodebuild -version
+        xcrun --sdk macosx clang --version
+        export HOMEBREW_NO_AUTO_UPDATE=1
+        # Only install tiny bottle packages actually needed for XNU cross-compile on macOS (Xcode provides clang/linker).
+        (brew install --only-bottle dtc unifdef || brew install dtc unifdef) || true
+        (brew install --only-bottle lzfse || true) || true
+        (brew install --only-bottle mtools || brew install mtools)
+        command -v mformat
+        command -v mcopy
+        # Official UniXNU macOS CI uses blacktop/tap/ipsw to fetch AEA keys for OS disk image decryption.
+        brew list --versions ipsw || brew install blacktop/tap/ipsw
+        command -v ipsw
+        # Homebrew dropped Intel Tahoe bottles for llvm/lld/cmake (source builds would exceed CI time limits).
+        # Install prebuilt osx-64 binaries from conda-forge via micromamba (no source compilation).
+        MM_DIR="$RUNNER_TEMP/micromamba"
+        mkdir -p "$MM_DIR"
+        curl -fL --retry 3 --max-time 120 -o "$MM_DIR/mm.tar.bz2" "https://micro.mamba.pm/api/micromamba/osx-64/latest"
+        tar -xjf "$MM_DIR/mm.tar.bz2" -C "$MM_DIR"
+        MM_PREFIX="$RUNNER_TEMP/mm-llvm"
+        "$MM_DIR/bin/micromamba" create -y --override-channels -c conda-forge -p "$MM_PREFIX" \
+          clang=20 lld=20 llvm=20 cmake
+        ls -la "$MM_PREFIX/bin/clang" "$MM_PREFIX/bin/llvm-lib" "$MM_PREFIX/bin/lld-link" "$MM_PREFIX/bin/cmake"
+        "$MM_PREFIX/bin/clang" --version
+        echo "MM_PREFIX=$MM_PREFIX" >> "$GITHUB_ENV"
+        # Use prebuilt conda-forge llvm-objcopy 20 (osx-64) with bundled dylibs from our own Release (avoids slow source-only Homebrew llvm on Intel).
+        mkdir -p "$RUNNER_TEMP/llvm-oc"
+        curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/llvm-oc.tar.gz" \
+          https://github.com/tb99985cmv-ctrl/UniXNU-perseus-macos27/releases/download/toolchain-prebuilt-v1/llvm-objcopy-osx64.tar.gz
+        tar -xzf "$RUNNER_TEMP/llvm-oc.tar.gz" -C "$RUNNER_TEMP/llvm-oc"
+        xattr -cr "$RUNNER_TEMP/llvm-oc" || true
+        echo "$RUNNER_TEMP/llvm-oc/bin" >> "$GITHUB_PATH"
+        export PATH="$RUNNER_TEMP/llvm-oc/bin:$PATH"
+        command -v llvm-objcopy
+        llvm-objcopy --version
+        python3 -m pip install --user pbxproj
+    - name: Clone UniXNU upstream (recursive submodules)
+      run: |
+        set -euo pipefail
+        mkdir -p unixnu-deps
+        git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/UniXNU/UniXNU.git unixnu-deps/UniXNU
+        git -C unixnu-deps/UniXNU rev-parse HEAD | tee "$RUNNER_TEMP/unixnu-upstream-sha.txt"
+    - name: Defconfig, fetch OS sources, and assemble source tree
+      id: prepare
+      run: |
+        set -euo pipefail
+        UNIXNU_DIR="$PWD/unixnu-deps/UniXNU"
+        DEVICE_DIR="$PWD/device"
+        OUT_DIR="$PWD/out"
+        mkdir -p "$OUT_DIR"
+        OS_ARGS=(--os "$OS_FLAG")
+
+        cd "$UNIXNU_DIR"
+        ./unixnu defconfig "$DEFCONFIG" -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+        ./unixnu status --json -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" | tee "$RUNNER_TEMP/status-${TARGET_ID}.json"
+        ./unixnu fetch -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+        ./unixnu ipsw info -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" || true
+        ./unixnu ipsw fetch -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+        ./unixnu tree -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+
+        WORK_DIR="$(python3 -c "import json; d=json.load(open('$RUNNER_TEMP/status-${TARGET_ID}.json')); print(d.get('work') or d.get('output') or '')")"
+        if [ -z "$WORK_DIR" ]; then
+          WORK_DIR="$OUT_DIR/perseus/$OS_PROFILE/${DEFCONFIG%_defconfig}"
+        fi
+        echo "work_dir=$WORK_DIR" >> "$GITHUB_OUTPUT"
+        echo "WORK_DIR=$WORK_DIR"
+    - name: Build BaseTools, TianoCompress and latest pinned DarwinBoot loader (e27fa7b)
+      run: |
+        set -euo pipefail
+        EDK2_DIR="$RUNNER_TEMP/mu_basecore"
+        mkdir -p "$EDK2_DIR"
+        cd "$EDK2_DIR"
+        git init -q
+        git remote add origin https://github.com/microsoft/mu_basecore.git
+        git fetch --depth 1 origin cfb93724a06ff86ff5ba971413368a7809ee42a5
+        git checkout -q FETCH_HEAD
+        git submodule update --init --depth 1 \
+          MdePkg/Library/MipiSysTLib/mipisyst \
+          BaseTools/Source/C/BrotliCompress/brotli
+        make -C BaseTools/Source/C -j"$(sysctl -n hw.ncpu)" > "$RUNNER_TEMP/basetools-c.log" 2>&1 || {
+          tail -n 120 "$RUNNER_TEMP/basetools-c.log"
+          exit 1
+        }
+        ls -la BaseTools/Source/C/bin/{TianoCompress,GenFw,GenFfs,GenFv}
+        echo "$EDK2_DIR/BaseTools/Source/C/bin" >> "$GITHUB_PATH"
+
+        # Build upstream latest DarwinBoot (32 MiB L2 block alignment, PoC icache clean, EBS retry fix).
+        DB_SRC="$RUNNER_TEMP/darwinboot-loader"
+        mkdir -p "$DB_SRC"
+        cd "$DB_SRC"
+        git init -q
+        git remote add origin https://github.com/UniXNU/DarwinBoot.git
+        git fetch --depth 1 origin e27fa7b0708023282b7bc9850e2b913efe96b51c
+        git checkout -q FETCH_HEAD
+        git rev-parse HEAD | tee "$RUNNER_TEMP/darwinboot-revision.txt"
+
+        DB_SRC="$DB_SRC" EDK2_DIR="$EDK2_DIR" python3 - <<'PY'
+        import os, shutil, subprocess, sys
+        from pathlib import Path
+        llvm_bin = os.environ['MM_PREFIX'] + '/bin'
+        os.environ['PATH'] = llvm_bin + ':' + os.environ['PATH']
+        root = Path(os.environ['GITHUB_WORKSPACE']) / 'unixnu-deps/UniXNU'
+        sys.path.insert(0, str(root / 'scripts'))
+        from unixnu.util import clang_bin
+        edk2 = Path(os.environ['EDK2_DIR'])
+        tools = edk2 / 'BaseTools'
+        clang_dir = clang_bin(Path(os.environ['RUNNER_TEMP']) / 'db-clang-bin')
+        conf = Path(os.environ['RUNNER_TEMP']) / 'db-edk2-conf'
+        conf.mkdir(exist_ok=True)
+        for name in ('target', 'tools_def', 'build_rule'):
+            shutil.copy(tools / 'Conf' / f'{name}.template', conf / f'{name}.txt')
+        db = Path(os.environ['DB_SRC'])
+        packages = ':'.join([str(db), str(root / 'package'), str(edk2)])
+        env = dict(os.environ, WORKSPACE=str(db), EDK_TOOLS_PATH=str(tools), CONF_PATH=str(conf),
+                   PACKAGES_PATH=packages, PYTHON_COMMAND='python3', CLANG_BIN=str(clang_dir) + '/')
+        env['PATH'] = ':'.join([str(clang_dir), llvm_bin,
+                                str(tools / 'BinWrappers/PosixLike'), str(tools / 'Source/C/bin'), env['PATH']])
+        cmd = ['build', '-p', 'DarwinBootPkg/DarwinBoot.dsc', '-a', 'AARCH64', '-b', 'RELEASE', '-t', 'CLANGPDB', '-n', '8']
+        subprocess.run(cmd, cwd=str(db), env=env, check=True)
+        efi = db / 'build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi'
+        assert efi.is_file() and efi.read_bytes()[:2] == b'MZ'
+        print('Built DarwinBoot.efi:', efi, efi.stat().st_size)
+        PY
+    - name: Restore Data seed cache
+      uses: actions/cache/restore@v4
+      with:
+        key: perseus-macos27-data-seed-v1-26C5035r
+        path: seed-cache
+    - name: Download compiled kernel.macho from run 53143029546
+      uses: actions/download-artifact@v4
+      with:
+        name: perseus-macos-27.3-swpac-v33-macos-26-intel
+        run-id: '53143029546'
+        github-token: ${{ github.token }}
+        path: downloaded-kernel
+    - name: Prepare runtime inputs (skip kernel rebuild) and run official pack with full diagnostics
+      env:
+        GH_TOKEN: ${{ github.token }}
+        WORK_DIR: ${{ steps.prepare.outputs.work_dir }}
+      run: |
+        set -uo pipefail
+        python3 - <<'PYEOF'
+        import sys, os, json, shutil, subprocess, traceback, re, glob
+        from pathlib import Path
+
+        root = Path.cwd()
+        dev = root / 'device'
+        uni = root / 'unixnu-deps/UniXNU'
+        out = root / 'out'
+        diag = root / 'pack-diag'
+        diag.mkdir(exist_ok=True)
+        log_lines = []
+        def log(*a):
+            s = ' '.join(str(x) for x in a)
+            print(s, flush=True)
+            log_lines.append(s)
+
+        def sh(cmd, **kw):
+            log('RUN:', ' '.join(str(x) for x in cmd))
+            p = subprocess.run([str(x) for x in cmd], capture_output=True, text=True, **kw)
+            log('RC =', p.returncode)
+            if p.stdout: log('--- STDOUT ---\n' + p.stdout[-20000:])
+            if p.stderr: log('--- STDERR ---\n' + p.stderr[-20000:])
+            return p
+
+        def save_logs():
+            (diag / 'pack-step.log').write_text('\n'.join(log_lines) + '\n', encoding='utf-8')
+            for pat in ('**/logs/device-tree.log', '**/logs/payload-adt.log', '**/logs/payload-patch.log', '**/logs/runtime.log', '**/logs/payload.log'):
+                for f in glob.glob(str(out / pat), recursive=True):
+                    dst = diag / ('log-' + Path(f).parent.name + '-' + Path(f).name)
+                    shutil.copyfile(f, dst)
+
+        def publish(branch, message, extra_files=False):
+            tmp = root / ('.pub-' + branch)
+            if tmp.exists(): shutil.rmtree(tmp)
+            tmp.mkdir()
+            for p in diag.iterdir():
+                if p.is_file(): shutil.copy2(p, tmp / p.name)
+            (tmp / 'README.txt').write_text(message + '\n')
+            if extra_files:
+                bdir = out / 'boot-v33'
+                img = bdir / 'boot_perseus_v33_darwinboot.img'
+                for f in (img, bdir / 'manifest.json', bdir / 'SHA256SUMS.txt', bdir / 'unixnu.toml'):
+                    if not f.is_file():
+                        log('MISSING PUBLISH FILE:', f)
+                        return False
+                shutil.copy2(img, tmp / 'boot_perseus_v33_darwinboot.img')
+                shutil.copy2(bdir / 'manifest.json', tmp / 'manifest.json')
+                shutil.copy2(bdir / 'SHA256SUMS.txt', tmp / 'SHA256SUMS.txt')
+                shutil.copy2(bdir / 'unixnu.toml', tmp / 'unixnu.toml')
+            subprocess.run(['git', 'init', '-q'], cwd=tmp, check=True)
+            subprocess.run(['git', 'config', 'user.name', 'github-actions[bot]'], cwd=tmp, check=True)
+            subprocess.run(['git', 'config', 'user.email', 'github-actions[bot]@users.noreply.github.com'], cwd=tmp, check=True)
+            subprocess.run(['git', 'add', '-A'], cwd=tmp, check=True)
+            subprocess.run(['git', 'commit', '-q', '-m', message], cwd=tmp, check=True)
+            url = f"https://x-access-token:{os.environ['GH_TOKEN']}@github.com/{os.environ['GITHUB_REPOSITORY']}.git"
+            p = subprocess.run(['git', 'push', '--force', '-q', url, f'HEAD:refs/heads/{branch}'], cwd=tmp, capture_output=True, text=True)
+            log('PUBLISH branch', branch, 'rc =', p.returncode, p.stderr[-500:])
+            return p.returncode == 0
+
+        ok = False
+        try:
+            # Environment tool report
+            for t in ('dtc', 'mformat', 'mcopy', 'llvm-nm', 'TianoCompress', 'python3'):
+                log('TOOL', t, '=', shutil.which(t))
+                if shutil.which(t):
+                    sh([t, '--version'] if t != 'mformat' and t != 'mcopy' else [t, '-V'])
+            log('PYTHON =', sys.version)
+            sh(['sw_vers'])
+
+            # Place compiled kernel.macho from run 53143029546
+            work_dir = Path(os.environ['WORK_DIR']).resolve()
+            kdst = work_dir / 'kernel' / 'kernel.macho'
+            kdst.parent.mkdir(parents=True, exist_ok=True)
+            cands = list((root / 'downloaded-kernel').rglob('kernel.macho'))
+            log('DOWNLOADED kernel.macho candidates:', cands)
+            assert cands, 'downloaded artifact missing kernel.macho'
+            shutil.copyfile(cands[0], kdst)
+            log('kernel.macho sha256 via sha256sum/shasum:')
+            sh(['shasum', '-a', '256', str(kdst)])
+
+            seed = root / 'seed-cache/data.dbr'
+            log('seed-cache/data.dbr exists:', seed.is_file(), seed.stat().st_size if seed.is_file() else 0)
+            assert seed.is_file(), 'seed-cache/data.dbr not restored from cache'
+
+            # Bind .config data UUID to seed UUID (same value bind_seed used in original build)
+            sys.path.insert(0, str(uni / 'scripts'))
+            from unixnu import config, cli, runtime
+            argv = ['build', 'runtime', '-D', str(dev), '--out', str(out), '--os', 'macos-27', '--unique-chip-id', '00000001']
+            ctx = config.Context(cli.parser().parse_args(argv))
+            ctx.need_config()
+            identity = runtime.seed_uuid(ctx.tree, seed)
+            log('Seed UUID =', identity, 'config UUID before =', ctx.need_config().get('XNU_OWNER_DATA_VOLUME_UUID'))
+            txt = ctx.config_path.read_text()
+            txt, n = re.subn(r'^CONFIG_XNU_OWNER_DATA_VOLUME_UUID=.*$', f'CONFIG_XNU_OWNER_DATA_VOLUME_UUID="{identity}"', txt, flags=re.M)
+            log('UUID line replacements =', n)
+            assert n == 1
+            ctx.config_path.write_text(txt)
+
+            # Official runtime preparation without kernel rebuild
+            p_rt = sh(['./unixnu', 'build', 'runtime', '-D', str(dev), '--out', str(out), '--os', 'macos-27',
+                       '--unique-chip-id', '00000001', '--data-ramdisk', str(seed)], cwd=uni)
+            if p_rt.returncode != 0:
+                for f in glob.glob(str(out / '**/logs/runtime.log'), recursive=True):
+                    log('runtime.log tail:\n' + Path(f).read_text(errors='ignore')[-12000:])
+            assert p_rt.returncode == 0, f'build runtime failed rc={p_rt.returncode}'
+            inpath = work_dir / 'runtime' / 'inputs.json'
+            log('runtime inputs.json:', inpath.read_text())
+
+            def run_pack(tag):
+                log(f'=== PACK ATTEMPT {tag} ===')
+                cmd = [sys.executable, str(dev / 'scripts/pack-perseus-darwinboot.py'),
+                       '--unixnu', str(uni), '--device', str(dev), '--out', str(out), '--os', 'macos-27',
+                       '--unique-chip-id', '00000001',
+                       '--darwinboot-efi', str(Path(os.environ['RUNNER_TEMP']) / 'darwinboot-loader/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi'),
+                       '--darwinboot-revision', 'e27fa7b0708023282b7bc9850e2b913efe96b51c',
+                       '--output-dir', str(out / 'boot-v33')]
+                return sh(cmd, cwd=uni)
+
+            p1 = run_pack('A-unmodified')
+            if p1.returncode != 0 and not shutil.which('dtc'):
+                log('dtc missing -> brew install dtc and retry')
+                sh(['brew', 'install', 'dtc'])
+                p2 = run_pack('B-after-brew-dtc')
+            ok = (out / 'boot-v33' / 'boot_perseus_v33_darwinboot.img').is_file()
+        except Exception:
+            log('EXCEPTION:\n' + traceback.format_exc())
+
+        save_logs()
+        if not ok:
+            tail_txt = ('\n'.join(log_lines))[-3500:].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+            print('::error title=DIAG_PACK_ONLY::' + tail_txt, flush=True)
+            publish('v33-pack-log', 'v33 pack-only diagnostic log (failed)', extra_files=False)
+            sys.exit(1)
+        else:
+            ok_log = publish('v33-pack-log', 'v33 pack-only diagnostic log (success)', extra_files=True)
+            ok_img = publish('v33-boot-image', f"perseus v33 SoftwareAES boot image from pack-only run {os.environ.get('GITHUB_RUN_ID')} (kernel from run 53143029546)", extra_files=True)
+            log('publish results: log=', ok_log, 'image=', ok_img)
+            if not (ok_log and ok_img):
+                sys.exit(2)
+        PYEOF
