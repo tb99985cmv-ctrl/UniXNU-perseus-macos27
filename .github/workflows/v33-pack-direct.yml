@@ -99,7 +99,13 @@ jobs:
       run: |
         set -euo pipefail
         mkdir -p unixnu-deps
-        git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/UniXNU/UniXNU.git unixnu-deps/UniXNU
+        ok=0
+        for i in 1 2 3 4; do
+          rm -rf unixnu-deps/UniXNU
+          if git -c http.lowSpeedLimit=10240 -c http.lowSpeedTime=30 clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/UniXNU/UniXNU.git unixnu-deps/UniXNU; then ok=1; break; fi
+          echo "clone retry $i"; sleep 5
+        done
+        [ "$ok" = "1" ]
         git -C unixnu-deps/UniXNU rev-parse HEAD | tee "$RUNNER_TEMP/unixnu-upstream-sha.txt"
     - name: Defconfig, fetch OS sources, and assemble source tree
       id: prepare
@@ -115,9 +121,13 @@ jobs:
         cd "$UNIXNU_DIR"
         ./unixnu defconfig "$DEFCONFIG" -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
         ./unixnu status --json -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" | tee "$RUNNER_TEMP/status-${TARGET_ID}.json"
-        ./unixnu fetch -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+        for i in 1 2 3 4; do
+          ./unixnu fetch -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" && break || { echo "fetch retry $i"; sleep 8; }
+        done
         ./unixnu ipsw info -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" || true
-        ./unixnu ipsw fetch -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+        for i in 1 2 3; do
+          ./unixnu ipsw fetch -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" && break || { echo "ipsw fetch retry $i"; sleep 8; }
+        done
         ./unixnu tree -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
 
         WORK_DIR="$(python3 -c "import json; d=json.load(open('$RUNNER_TEMP/status-${TARGET_ID}.json')); print(d.get('work') or d.get('output') or '')")"
@@ -135,11 +145,13 @@ jobs:
         cd "$EDK2_DIR"
         git init -q
         git remote add origin https://github.com/microsoft/mu_basecore.git
-        git fetch --depth 1 origin cfb93724a06ff86ff5ba971413368a7809ee42a5
+        ok=0; for i in 1 2 3 4 5; do git -c http.lowSpeedLimit=10240 -c http.lowSpeedTime=30 fetch --depth 1 origin cfb93724a06ff86ff5ba971413368a7809ee42a5 && { ok=1; break; }; echo "edk2 fetch retry $i"; sleep 5; done; [ "$ok" = 1 ]
         git checkout -q FETCH_HEAD
-        git submodule update --init --depth 1 \
-          MdePkg/Library/MipiSysTLib/mipisyst \
-          BaseTools/Source/C/BrotliCompress/brotli
+        for i in 1 2 3 4; do
+          git submodule update --init --depth 1 \
+            MdePkg/Library/MipiSysTLib/mipisyst \
+            BaseTools/Source/C/BrotliCompress/brotli && break || { echo "submodule retry $i"; sleep 5; }
+        done
         make -C BaseTools/Source/C -j"$(sysctl -n hw.ncpu)" > "$RUNNER_TEMP/basetools-c.log" 2>&1 || {
           tail -n 120 "$RUNNER_TEMP/basetools-c.log"
           exit 1
@@ -152,7 +164,7 @@ jobs:
         cd "$DB_SRC"
         git init -q
         git remote add origin https://github.com/UniXNU/DarwinBoot.git
-        git fetch --depth 1 origin e27fa7b0708023282b7bc9850e2b913efe96b51c
+        ok=0; for i in 1 2 3 4 5; do git -c http.lowSpeedLimit=10240 -c http.lowSpeedTime=30 fetch --depth 1 origin e27fa7b0708023282b7bc9850e2b913efe96b51c && { ok=1; break; }; echo "db fetch retry $i"; sleep 5; done; [ "$ok" = 1 ]
         git checkout -q FETCH_HEAD
         git rev-parse HEAD | tee "$RUNNER_TEMP/darwinboot-revision.txt"
 
@@ -250,9 +262,16 @@ jobs:
             subprocess.run(['git', 'add', '-A'], cwd=tmp, check=True)
             subprocess.run(['git', 'commit', '-q', '-m', message], cwd=tmp, check=True)
             url = f"https://x-access-token:{os.environ['GH_TOKEN']}@github.com/{os.environ['GITHUB_REPOSITORY']}.git"
-            p = subprocess.run(['git', 'push', '--force', url, f'HEAD:refs/heads/{branch}'], cwd=tmp, capture_output=True, text=True)
-            log('PUSH branch', branch, 'rc =', p.returncode, p.stderr[-600:])
-            return p.returncode == 0
+            import time as _time
+            okp = False
+            for attempt in range(5):
+                p = subprocess.run(['git', 'push', '--force', url, f'HEAD:refs/heads/{branch}'], cwd=tmp, capture_output=True, text=True)
+                log('PUSH branch', branch, 'attempt', attempt+1, 'rc =', p.returncode, p.stderr[-600:])
+                if p.returncode == 0:
+                    okp = True
+                    break
+                _time.sleep(6)
+            return okp
 
         def publish_log(ok_flag):
             save_logs()
