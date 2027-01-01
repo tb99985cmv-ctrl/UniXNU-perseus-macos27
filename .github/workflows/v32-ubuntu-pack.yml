@@ -23,11 +23,6 @@ jobs:
           path: device
           fetch-depth: 1
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
       - name: Fetch pinned verified kit and UniXNU
         run: |
           set -euo pipefail
@@ -44,7 +39,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq mtools device-tree-compiler
+          sudo apt-get install -y -qq mtools device-tree-compiler python3-dev python3-pip build-essential
           git init -q tc
           git -C tc remote add origin https://github.com/tianocore/edk2.git
           git -C tc sparse-checkout init --cone
@@ -55,6 +50,36 @@ jobs:
           make -C tc/BaseTools/Source/C/TianoCompress -j$(nproc)
           sudo cp tc/BaseTools/Source/C/bin/TianoCompress /usr/local/bin/TianoCompress
           which TianoCompress
+
+      - name: Build liblzma 5.2.12 _lzma override for system Python 3.10
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/lzma5212_build /tmp/lzma5212_out /tmp/lzma5212_site
+          cd /tmp/lzma5212_build
+          curl -sL --fail --retry 4 -o xz-5.2.12.tar.xz https://github.com/tukaani-project/xz/releases/download/v5.2.12/xz-5.2.12.tar.xz
+          tar xf xz-5.2.12.tar.xz
+          cd xz-5.2.12
+          ./configure --disable-shared --disable-doc --disable-scripts
+          make -j$(nproc) -C src/liblzma
+          cd /tmp/lzma5212_build
+          curl -sL --fail --retry 4 -o _lzmamodule.c https://raw.githubusercontent.com/python/cpython/v3.10.12/Modules/_lzmamodule.c
+          mkdir -p clinic
+          curl -sL --fail --retry 4 -o clinic/_lzmamodule.c.h https://raw.githubusercontent.com/python/cpython/v3.10.12/Modules/clinic/_lzmamodule.c.h
+          git init -q /tmp/cpy310
+          git -C /tmp/cpy310 remote add origin https://github.com/python/cpython.git
+          git -C /tmp/cpy310 sparse-checkout init --cone
+          git -C /tmp/cpy310 sparse-checkout set Include
+          git -C /tmp/cpy310 fetch --depth 1 origin v3.10.12
+          git -C /tmp/cpy310 checkout -q FETCH_HEAD
+          gcc -shared -fPIC -O2 -I/tmp/cpy310/Include -I/tmp/cpy310/Include/internal -I/usr/include/python3.10 -I/tmp/lzma5212_build/xz-5.2.12/src/liblzma/api _lzmamodule.c xz-5.2.12/src/liblzma/.libs/liblzma.a -L/usr/lib/x86_64-linux-gnu -lpython3.10 -lpthread -ldl -o /tmp/lzma5212_out/_lzma.cpython-310-x86_64-linux-gnu.so
+          python3 -m pip download -q --no-deps --only-binary=:all: --python-version 3.10 -d /tmp/tomli_whl tomli
+          python3 -c "import zipfile, glob; w = sorted(glob.glob('/tmp/tomli_whl/*.whl'))[-1]; zipfile.ZipFile(w).extractall('/tmp/lzma5212_site')"
+          echo 'from tomli import loads, TOMLDecodeError' > /tmp/lzma5212_site/tomllib.py
+          echo "PYTHONPATH=/tmp/lzma5212_out:/tmp/lzma5212_site" >> "$GITHUB_ENV"
+          mkdir -p /tmp/py310bin
+          ln -sf /usr/bin/python3.10 /tmp/py310bin/python3
+          echo "PATH=/tmp/py310bin:$PATH" >> "$GITHUB_ENV"
+          PYTHONPATH=/tmp/lzma5212_out:/tmp/lzma5212_site /usr/bin/python3.10 -c "import _lzma, tomllib; print('OVERRIDE OK', _lzma.__file__)"
 
       - name: Run unmodified official pack script
         run: |
@@ -80,13 +105,12 @@ jobs:
           
           rc = 0
           try:
+              import _lzma
+              log('USING _lzma =', _lzma.__file__)
               os.chdir(uni)
               sys.path.insert(0, str(uni / 'scripts'))
-              from unixnu import cli, config
-              import struct, zlib, sys
-              from pathlib import Path
-              sys.path.insert(0, str(uni / 'scripts'))
-              from unixnu import boot_template
+              from unixnu import cli, config, boot_template
+              import struct, zlib
               prefix = (dev / 'assets/boot_prefix_1ae000.bin').read_bytes()
               k_size = struct.unpack_from('<I', prefix, 8)[0]
               d = zlib.decompressobj(31)
@@ -95,8 +119,9 @@ jobs:
               fd_len = struct.unpack_from('<Q', combined, fv_start + 32)[0]
               fd = combined[fv_start:fv_start + fd_len]
               pe_test = (kit / 'DarwinBoot.efi').read_bytes()
-              test_fd, test_rep = boot_template.replace_loader(fd, pe_test, '1b64af87-8415-4b57-9b16-680d70913b9f')
-              print('PRE-CHECK replace_loader OK:', test_rep, flush=True)
+              _, test_rep = boot_template.replace_loader(fd, pe_test, '1b64af87-8415-4b57-9b16-680d70913b9f')
+              log('PRE-CHECK replace_loader OK:', test_rep)
+          
               argv = ['build', 'payload', '-D', str(dev), '--out', str(root / 'work-out'), '--os', 'macos-27', '--unique-chip-id', '00000001']
               ctx = config.Context(cli.parser().parse_args(argv))
               work = Path(ctx.work)
@@ -132,7 +157,7 @@ jobs:
               assert efi.is_file() and efi.read_bytes()[:2] == b'MZ'
               out_dir = work / 'boot-v32'
               cmd = [
-                  'python3', str(dev / 'scripts/pack-perseus-darwinboot.py'),
+                  '/usr/bin/python3.10', str(dev / 'scripts/pack-perseus-darwinboot.py'),
                   '--unixnu', str(uni), '--device', str(dev), '--out', str(root / 'work-out'),
                   '--os', 'macos-27', '--unique-chip-id', '00000001',
                   '--darwinboot-efi', str(efi),
@@ -152,7 +177,6 @@ jobs:
                   digest = sha256(img)
                   log('RESULT_IMG_BYTES:', size)
                   log('RESULT_IMG_SHA256:', digest)
-                  log('MATCHES_VM_IMAGE:', digest == 'bd7ec7fd739228917330f1c1c34325cf339af9446fc0c09df2ef1f1cb4ec191b')
                   assert size == man['boot_img_bytes'] and size <= 201326592
                   assert digest == man['boot_img_sha256']
                   assert man['darwinboot_revision'] == 'e27fa7b0708023282b7bc9850e2b913efe96b51c'
@@ -174,7 +198,6 @@ jobs:
         if: always()
         run: |
           set -uo pipefail
-          OUT_DIR="$PWD/work-out/perseus/macos-27.3-26C5035r/perseus_macos/boot-v32"
           STAGE=$(mktemp -d)
           [ -f /tmp/pack-step.log ] && cp /tmp/pack-step.log "$STAGE/pack-step.log"
           if [ -f "$PWD/verified-ok.txt" ]; then
@@ -191,6 +214,6 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -q -m "v32 boot image pack (ubuntu-22.04)"
+          git commit -q -m "v32 boot image pack (ubuntu-22.04 liblzma 5.2.12)"
           git push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/v32-boot-image
           git rev-parse HEAD
