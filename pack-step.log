@@ -1,0 +1,47 @@
+PYTHON = 3.13.18 | packaged by conda-forge | (main, Nov 27 2026, 04:21:00) [Clang 22.1.8 ] /Users/runner/work/_temp/mm-pack-py/bin/python
+lzma wrapper = /Users/runner/work/_temp/mm-pack-py/lib/python3.13/lzma.py C ext = /Users/runner/work/_temp/mm-pack-py/lib/python3.13/lib-dynload/_lzma.cpython-313-darwin.so
+linked liblzma version_number = 50080052
+kernel.macho sha256 = c75df155607da190299ee6b408dff0fb0041e2f0b01c45bbb125721c8622b952
+PREFLIGHT LZMA roundtrip OK on real FV
+RUN: git clone (8 args)
+RC = 0
+--- STDERR ---
+Cloning into '/tmp/v33-rt-reuse'...
+
+REUSED runtime inputs OK (skipped seed + runtime rebuild)
+config_path /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/.config UUID replacements = 1
+RUN: /Users/runner/work/_temp/mm-pack-py/bin/python /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/scripts/pack-perseus-darwinboot.py (18 args)
+RC = 0
+--- STDOUT ---
+== payload
+== kernel args: debug=0x14e serial=3 keepsyms=1 wdt=-1 sw-pac=canonical sw-pac-rewrite=1 cs-lazy=1 smp=1 cpus=8 armcpu-self-ipi=1 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 timebase-hz=19200000 timebase-user=1 apfs-boot-shim=1 acm_fastsim=1 native-ufs-root=1 native-ufs-root-noverify=1 native-ufs-probe=0 sheng-data-persist=2 data-reset=1 validation_disables=0x11040 qcom-usb-debug=1 qcom-usb-ctl=1 -v
++ /usr/local/bin/dtc -I dts -O dtb -o /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/device-tree/hardware.dtb -i /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/socs/sdm845/dts /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/dts/perseus.dts
+== payload: /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/payload/payload.img (256 MiB)
+== next: run ./unixnu bootimg to pack this payload into the boot image
+ADT AAPL,phandle aliases added: 1
+{
+  "schema": "perseus-darwinboot-v32",
+  "kernel_sha256": "c75df155607da190299ee6b408dff0fb0041e2f0b01c45bbb125721c8622b952",
+  "adt_sha256": "8a15a849434c0eaba9cd82ad479674427fa98996827ef3738fcea6742f759188",
+  "data_seed_sha256": "7636d781a8af5a462e48c07266d3cb460f482b659385d8c6d8e32a2fe7dda14a",
+  "data_volume_uuid": "A8E070FC-A146-4CB4-8E9E-D41CA24CF3B6",
+  "trust_bundle_sha256": "7dcc1e7b2f6b5ff09d88c8e7f036c9662569d966b1fcf08edd07704b8e47d911",
+  "boot_shims_addon_sha256": "d8c6508f782c7c3f110b7bb6c1961b9e563a8d1df904480219139b87bcf3c0e9",
+  "fat_sha256": "461dfe58c352a1ae3438cdd03cac9ddb90e1525d1eb01477a533e3610eae53f2",
+  "unxnfat1_sha256": "945b41fccf3905e70d8e5fbf4c9cbe80aa2ddcd530594cde5423d9534c74e4b8",
+  "unxnfat1_bytes": 54363624,
+  "boot_img": "boot_perseus_v32_darwinboot.img",
+  "boot_img_bytes": 56123392,
+  "boot_img_sha256": "b63706b5d50698f909e48cd62cd0d9feb77f0c9c66446df312962eb71a7dc0b9",
+  "unixnu_toml_sha256": "2a76149e0a719ec2ecedc17962a49d4f0561426e4a302591775c92fd084ee6e1",
+  "darwinboot_revision": "e27fa7b0708023282b7bc9850e2b913efe96b51c",
+  "darwinboot_loader": {
+    "loader_guid": "1b64af87-8415-4b57-9b16-680d70913b9f",
+    "loader_sha256": "da5022d27ec9b0afbccf674ad54956c1c4f563be851b630390dae53c2d1a4e8c",
+    "loader_bytes": 48640,
+    "preserved_modules": 94,
+    "embedded_previous_loader_sha256": "78cbdb225a815c8b2d3d6db7fc91f7397f2e6a8621a2a5d3f03e7cdec5a6b919"
+  }
+}
+
+OFFICIAL PACK OK = True
