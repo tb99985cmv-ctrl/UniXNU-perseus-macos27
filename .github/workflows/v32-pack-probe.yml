@@ -1,249 +1,331 @@
 name: Perseus v32 Pack Probe
-
-on:
+'on':
   push:
     branches:
-      - perseus-v32-official-boot-chain
+    - perseus-v32-official-boot-chain
   workflow_dispatch: {}
-
 permissions:
   actions: read
   contents: write
-
 concurrency:
   group: perseus-v32-pack-probe-${{ github.ref }}
   cancel-in-progress: true
-
 env:
-  HOMEBREW_NO_AUTO_UPDATE: 1
-  HOMEBREW_NO_INSTALL_CLEANUP: 1
-  HOMEBREW_NO_ENV_HINTS: 1
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+  HOMEBREW_NO_INSTALL_CLEANUP: '1'
+  HOMEBREW_NO_ENV_HINTS: '1'
   TARGET_ID: perseus-macos-27.3
   OS_FLAG: macos-27
   OS_PROFILE: macos-27.3-26C5035r
   DEFCONFIG: perseus_macos_defconfig
-
 jobs:
   probe-pack:
     runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
-      - name: Checkout perseus device repository
-        uses: actions/checkout@v4
-        with:
-          path: device
+    - name: Checkout perseus device repository
+      uses: actions/checkout@v4
+      with:
+        path: device
+    - name: Set up Python 3.13
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.13'
+    - name: Write diagnostic and kit builder helpers
+      run: |
+        cat > "$RUNNER_TEMP/emit_diag.py" <<'PYDIAG'
+        import glob, os, re, sys
+        label = sys.argv[1]
+        paths = sys.argv[2:]
+        text = ''
+        for pat in paths:
+            for hit in sorted(glob.glob(pat, recursive=True)):
+                if os.path.isfile(hit):
+                    data = open(hit, 'r', errors='replace').read()
+                    text += f"\n===== FILE: {hit} (size {len(data)}) =====\n" + data[-16000:]
+        if not text.strip():
+            text = f"(no log content found for {label}; paths={paths})"
+        text = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', text)
+        text = text[-38000:]
+        chunks = [text[i:i+5000] for i in range(0, len(text), 5000)] or ['(empty)']
+        def esc(s):
+            return s.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+        for idx, c in enumerate(chunks, 1):
+            msg = f"[{idx:02d}/{len(chunks):02d}] {c}"
+            print(f"::error title=DIAG_{label}::{esc(msg)}")
+        PYDIAG
+        cat > "$RUNNER_TEMP/kit_helper.py" <<'PYKIT'
+        import os
+        import json, shutil, sys
+        from pathlib import Path
+        rel = Path(sys.argv[1])
+        work = Path(sys.argv[2])
+        stage = rel / 'kit'
+        stage.mkdir(parents=True, exist_ok=True)
+        def cp_small(src, name):
+            src = Path(src)
+            if src.is_file():
+                shutil.copy2(src, stage / name)
+        # copy text files
+        for p in [work/'runtime/inputs.json', work/'runtime/generated.json', work/'runtime/request.json',
+                  work/'boot-v32/manifest.json', work/'boot-v32/unixnu.toml', work/'boot-v32/payload.json',
+                  Path('/tmp/rel-logs/pack-v32.log'), Path('/tmp/rel-logs/prep-runtime.log'), Path('/tmp/rel-logs/git-push.log')]:
+            cp_small(p, p.name)
+        # copy binary inputs
+        inp_p = work / 'runtime/inputs.json'
+        if inp_p.is_file():
+            inp = json.loads(inp_p.read_text())
+            for k, v in inp.get('inputs', {}).items():
+                src = Path(v['path'])
+                if src.is_file():
+                    shutil.copy2(src, stage / f'input_{k}_{src.name}')
+        efi = Path(os.environ.get('RUNNER_TEMP', '/tmp')) / 'darwinboot-loader/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi'
+        if efi.is_file():
+            shutil.copy2(efi, stage / 'DarwinBoot.efi')
+        img = work / 'boot-v32/boot_perseus_v32_darwinboot.img'
+        if img.is_file():
+            shutil.copy2(img, stage / 'boot_perseus_v32_darwinboot.img')
+        kern = work / 'kernel/kernel.macho'
+        if kern.is_file():
+            import gzip
+            with gzip.open(stage / 'kernel.macho.gz', 'wb', compresslevel=1) as g:
+                g.write(kern.read_bytes())
+        PYKIT
+        cp "$RUNNER_TEMP/kit_helper.py" "$RUNNER_TEMP/build_kit.py"
+        python3 "$RUNNER_TEMP/emit_diag.py" SELFTEST > "$RUNNER_TEMP/selftest.out"
+        head -c 120 "$RUNNER_TEMP/selftest.out"
+    - name: Install build tools (dtc, unifdef, lzfse, mtools, ipsw, micromamba clang/lld, llvm-objcopy)
+      run: |
+        set -euo pipefail
+        (brew install --only-bottle dtc unifdef || brew install dtc unifdef) || true
+        (brew install --only-bottle lzfse || true) || true
+        (brew install --only-bottle mtools || brew install mtools)
+        command -v mformat
+        command -v mcopy
+        brew list --versions ipsw || brew install blacktop/tap/ipsw
+        command -v ipsw
+        MM_DIR="$RUNNER_TEMP/micromamba"
+        mkdir -p "$MM_DIR"
+        curl -fL --retry 3 --max-time 120 -o "$MM_DIR/mm.tar.bz2" "https://micro.mamba.pm/api/micromamba/osx-64/latest"
+        tar -xjf "$MM_DIR/mm.tar.bz2" -C "$MM_DIR"
+        MM_PREFIX="$RUNNER_TEMP/mm-llvm"
+        "$MM_DIR/bin/micromamba" create -y --override-channels -c conda-forge -p "$MM_PREFIX" \
+          clang=20 lld=20 llvm=20 cmake
+        echo "MM_PREFIX=$MM_PREFIX" >> "$GITHUB_ENV"
+        mkdir -p "$RUNNER_TEMP/llvm-oc"
+        curl -fL --retry 3 --max-time 120 -o "$RUNNER_TEMP/llvm-oc.tar.gz" \
+          https://github.com/tb99985cmv-ctrl/UniXNU-perseus-macos27/releases/download/toolchain-prebuilt-v1/llvm-objcopy-osx64.tar.gz
+        tar -xzf "$RUNNER_TEMP/llvm-oc.tar.gz" -C "$RUNNER_TEMP/llvm-oc"
+        xattr -cr "$RUNNER_TEMP/llvm-oc" || true
+        echo "$RUNNER_TEMP/llvm-oc/bin" >> "$GITHUB_PATH"
+        export PATH="$RUNNER_TEMP/llvm-oc/bin:$PATH"
+        command -v llvm-objcopy
+        python3 -m pip install --user pbxproj
+    - name: Clone UniXNU upstream (recursive submodules)
+      run: |
+        set -euo pipefail
+        mkdir -p unixnu-deps
+        git clone --depth 1 --recurse-submodules --shallow-submodules \
+          https://github.com/UniXNU/UniXNU.git unixnu-deps/UniXNU
+        git -C unixnu-deps/UniXNU rev-parse HEAD | tee "$RUNNER_TEMP/unixnu-upstream-sha.txt"
+    - name: Defconfig, fetch OS sources, and assemble source tree
+      id: prepare
+      run: |
+        set -euo pipefail
+        UNIXNU_DIR="$PWD/unixnu-deps/UniXNU"
+        DEVICE_DIR="$PWD/device"
+        OUT_DIR="$PWD/out"
+        mkdir -p "$OUT_DIR"
+        OS_ARGS=(--os "$OS_FLAG")
+        cd "$UNIXNU_DIR"
+        ./unixnu defconfig "$DEFCONFIG" -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+        ./unixnu status --json -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" > "$RUNNER_TEMP/status-${TARGET_ID}.json"
+        ./unixnu fetch -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+        ./unixnu ipsw info -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" || true
+        ./unixnu ipsw fetch -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+        ./unixnu tree -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+        WORK_DIR="$(python3 -c "import json; d=json.load(open('$RUNNER_TEMP/status-${TARGET_ID}.json')); print(d.get('output') or d.get('work') or '')")"
+        if [ -z "$WORK_DIR" ]; then
+          WORK_DIR="$OUT_DIR/perseus/$OS_PROFILE/${DEFCONFIG%_defconfig}"
+        fi
+        echo "work_dir=$WORK_DIR" >> "$GITHUB_OUTPUT"
+        echo "WORK_DIR=$WORK_DIR"
+    - name: Build BaseTools, TianoCompress and pinned DarwinBoot loader (e27fa7b)
+      run: |
+        cat > "$RUNNER_TEMP/build_darwinboot.py" <<'PYDB'
+        import os, shutil, subprocess, sys
+        from pathlib import Path
+        llvm_bin = os.environ['MM_PREFIX'] + '/bin'
+        os.environ['PATH'] = llvm_bin + ':' + os.environ['PATH']
+        root = Path(os.environ['GITHUB_WORKSPACE']) / 'unixnu-deps/UniXNU'
+        sys.path.insert(0, str(root / 'scripts'))
+        from unixnu.util import clang_bin
+        edk2 = Path(os.environ['EDK2_DIR'])
+        tools = edk2 / 'BaseTools'
+        clang_dir = clang_bin(Path(os.environ['RUNNER_TEMP']) / 'db-clang-bin')
+        conf = Path(os.environ['RUNNER_TEMP']) / 'db-edk2-conf'
+        conf.mkdir(exist_ok=True)
+        for name in ('target', 'tools_def', 'build_rule'):
+            shutil.copy(tools / 'Conf' / f'{name}.template', conf / f'{name}.txt')
+        db = Path(os.environ['DB_SRC'])
+        packages = ':'.join([str(db), str(root / 'package'), str(edk2)])
+        env = dict(os.environ, WORKSPACE=str(db), EDK_TOOLS_PATH=str(tools), CONF_PATH=str(conf),
+                   PACKAGES_PATH=packages, PYTHON_COMMAND='python3', CLANG_BIN=str(clang_dir) + '/')
+        env['PATH'] = ':'.join([str(clang_dir), llvm_bin,
+                                str(tools / 'BinWrappers/PosixLike'), str(tools / 'Source/C/bin'), env['PATH']])
+        cmd = ['build', '-p', 'DarwinBootPkg/DarwinBoot.dsc', '-a', 'AARCH64', '-b', 'RELEASE', '-t', 'CLANGPDB', '-n', '8']
+        subprocess.run(cmd, cwd=str(db), env=env, check=True)
+        efi = db / 'build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi'
+        assert efi.is_file() and efi.read_bytes()[:2] == b'MZ'
+        print('Built DarwinBoot.efi:', efi, efi.stat().st_size)
+        PYDB
+        set -euo pipefail
+        EDK2_DIR="$RUNNER_TEMP/mu_basecore"
+        mkdir -p "$EDK2_DIR"
+        cd "$EDK2_DIR"
+        git init -q
+        git remote add origin https://github.com/microsoft/mu_basecore.git
+        git fetch --depth 1 origin cfb93724a06ff86ff5ba971413368a7809ee42a5
+        git checkout -q FETCH_HEAD
+        git submodule update --init --depth 1 \
+          MdePkg/Library/MipiSysTLib/mipisyst \
+          BaseTools/Source/C/BrotliCompress/brotli
+        make -C BaseTools/Source/C -j"$(sysctl -n hw.ncpu)" > "$RUNNER_TEMP/basetools-c.log" 2>&1 || {
+          tail -n 60 "$RUNNER_TEMP/basetools-c.log"
+          python3 "$RUNNER_TEMP/emit_diag.py" BASETOOLS "$RUNNER_TEMP/basetools-c.log"
+          exit 1
+        }
+        echo "$EDK2_DIR/BaseTools/Source/C/bin" >> "$GITHUB_PATH"
+        export PATH="$EDK2_DIR/BaseTools/Source/C/bin:$PATH"
 
-      - name: Set up Python 3.13
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
+        DB_SRC="$RUNNER_TEMP/darwinboot-loader"
+        mkdir -p "$DB_SRC"
+        cd "$DB_SRC"
+        git init -q
+        git remote add origin https://github.com/UniXNU/DarwinBoot.git
+        git fetch --depth 1 origin e27fa7b0708023282b7bc9850e2b913efe96b51c
+        git checkout -q FETCH_HEAD
 
-      - name: Install build tools (mtools, ipsw, micromamba clang/lld, prebuilt llvm-objcopy)
-        run: |
-          set -euo pipefail
-          (brew install --only-bottle dtc unifdef || brew install dtc unifdef) || true
-          (brew install --only-bottle lzfse || true) || true
-          (brew install --only-bottle mtools || brew install mtools)
-          command -v mformat
-          command -v mcopy
-          brew list --versions ipsw || brew install blacktop/tap/ipsw
-          command -v ipsw
-          MM_DIR="$RUNNER_TEMP/micromamba"
-          mkdir -p "$MM_DIR"
-          curl -fL --retry 3 --max-time 120 -o "$MM_DIR/mm.tar.bz2" "https://micro.mamba.pm/api/micromamba/osx-64/latest"
-          tar -xjf "$MM_DIR/mm.tar.bz2" -C "$MM_DIR"
-          MM_PREFIX="$RUNNER_TEMP/mm-llvm"
-          "$MM_DIR/bin/micromamba" create -y --override-channels -c conda-forge -p "$MM_PREFIX" \
-            clang=20 lld=20 llvm=20 cmake
-          echo "MM_PREFIX=$MM_PREFIX" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/llvm-oc"
-          curl -fL --retry 3 --max-time 120 -o "$RUNNER_TEMP/llvm-oc.tar.gz" \
-            https://github.com/tb99985cmv-ctrl/UniXNU-perseus-macos27/releases/download/toolchain-prebuilt-v1/llvm-objcopy-osx64.tar.gz
-          tar -xzf "$RUNNER_TEMP/llvm-oc.tar.gz" -C "$RUNNER_TEMP/llvm-oc"
-          xattr -cr "$RUNNER_TEMP/llvm-oc" || true
-          echo "$RUNNER_TEMP/llvm-oc/bin" >> "$GITHUB_PATH"
-          export PATH="$RUNNER_TEMP/llvm-oc/bin:$PATH"
-          command -v llvm-objcopy
-          python3 -m pip install --user pbxproj
-
-      - name: Clone UniXNU upstream (recursive submodules)
-        run: |
-          set -euo pipefail
-          mkdir -p unixnu-deps
-          git clone --depth 1 --recurse-submodules --shallow-submodules \
-            https://github.com/UniXNU/UniXNU.git unixnu-deps/UniXNU
-          git -C unixnu-deps/UniXNU rev-parse HEAD | tee "$RUNNER_TEMP/unixnu-upstream-sha.txt"
-
-      - name: Defconfig, fetch OS sources, and assemble source tree
-        id: prepare
-        run: |
-          set -euo pipefail
-          UNIXNU_DIR="$PWD/unixnu-deps/UniXNU"
-          DEVICE_DIR="$PWD/device"
-          OUT_DIR="$PWD/out"
-          mkdir -p "$OUT_DIR"
-          OS_ARGS=(--os "$OS_FLAG")
-          cd "$UNIXNU_DIR"
-          ./unixnu defconfig "$DEFCONFIG" -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
-          ./unixnu status --json -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" | tee "$RUNNER_TEMP/status-${TARGET_ID}.json"
-          ./unixnu fetch -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
-          ./unixnu ipsw info -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" || true
-          ./unixnu ipsw fetch -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
-          ./unixnu tree -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
-          WORK_DIR="$(python3 -c "import json; d=json.load(open('$RUNNER_TEMP/status-${TARGET_ID}.json')); print(d.get('work') or d.get('output') or '')")"
-          if [ -z "$WORK_DIR" ]; then
-            WORK_DIR="$OUT_DIR/perseus/$OS_PROFILE/${DEFCONFIG%_defconfig}"
+        if ! DB_SRC="$DB_SRC" EDK2_DIR="$EDK2_DIR" python3 "$RUNNER_TEMP/build_darwinboot.py" > "$RUNNER_TEMP/darwinboot-build.log" 2>&1; then
+          tail -n 60 "$RUNNER_TEMP/darwinboot-build.log"
+          python3 "$RUNNER_TEMP/emit_diag.py" DBBUILD "$RUNNER_TEMP/darwinboot-build.log"
+          exit 1
+        fi
+        tail -n 10 "$RUNNER_TEMP/darwinboot-build.log"
+    - name: Restore cached Data seed
+      id: dataseed
+      uses: actions/cache/restore@v4
+      with:
+        key: perseus-macos27-data-seed-v1-26C5035r
+        path: seed-cache
+    - name: Download patched v32 kernel and build runtime inputs
+      id: prep_inputs
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -uo pipefail
+        WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
+        mkdir -p "$RUNNER_TEMP/patched-art"
+        gh api -H "Accept: application/vnd.github+json" \
+          /repos/${{ github.repository }}/actions/artifacts/18397095870/zip > "$RUNNER_TEMP/patched-art.zip"
+        python3 -c "import zipfile; zipfile.ZipFile('$RUNNER_TEMP/patched-art.zip').extract('kernel.macho', '$RUNNER_TEMP/patched-art')"
+        mkdir -p "$WORK_DIR/kernel"
+        cp "$RUNNER_TEMP/patched-art/kernel.macho" "$WORK_DIR/kernel/kernel.macho"
+        ls -la seed-cache "$WORK_DIR" || true
+        {
+          if [ -f "$PWD/seed-cache/data.dbr" ]; then
+            SEED_ARGS=(--data-ramdisk "$PWD/seed-cache/data.dbr")
+            echo "Reusing cached Data seed: $PWD/seed-cache/data.dbr"
+          else
+            echo "Data seed cache did NOT restore data.dbr; aborting runtime prep cleanly"
+            exit 41
           fi
-          echo "work_dir=$WORK_DIR" >> "$GITHUB_OUTPUT"
-          echo "WORK_DIR=$WORK_DIR"
-
-      - name: Build BaseTools, TianoCompress and pinned DarwinBoot loader (e27fa7b)
-        run: |
-          set -euo pipefail
-          EDK2_DIR="$RUNNER_TEMP/mu_basecore"
-          mkdir -p "$EDK2_DIR"
-          cd "$EDK2_DIR"
-          git init -q
-          git remote add origin https://github.com/microsoft/mu_basecore.git
-          git fetch --depth 1 origin cfb93724a06ff86ff5ba971413368a7809ee42a5
-          git checkout -q FETCH_HEAD
-          git submodule update --init --depth 1 \
-            MdePkg/Library/MipiSysTLib/mipisyst \
-            BaseTools/Source/C/BrotliCompress/brotli
-          make -C BaseTools/Source/C -j"$(sysctl -n hw.ncpu)" > "$RUNNER_TEMP/basetools-c.log" 2>&1 || {
-            tail -n 120 "$RUNNER_TEMP/basetools-c.log"
-            exit 1
-          }
-          echo "$EDK2_DIR/BaseTools/Source/C/bin" >> "$GITHUB_PATH"
-          export PATH="$EDK2_DIR/BaseTools/Source/C/bin:$PATH"
-
-          DB_SRC="$RUNNER_TEMP/darwinboot-loader"
-          mkdir -p "$DB_SRC"
-          cd "$DB_SRC"
-          git init -q
-          git remote add origin https://github.com/UniXNU/DarwinBoot.git
-          git fetch --depth 1 origin e27fa7b0708023282b7bc9850e2b913efe96b51c
-          git checkout -q FETCH_HEAD
-
-          DB_SRC="$DB_SRC" EDK2_DIR="$EDK2_DIR" python3 - <<'PY'
-          import os, shutil, subprocess, sys
-          from pathlib import Path
-          llvm_bin = os.environ['MM_PREFIX'] + '/bin'
-          os.environ['PATH'] = llvm_bin + ':' + os.environ['PATH']
-          root = Path(os.environ['GITHUB_WORKSPACE']) / 'unixnu-deps/UniXNU'
-          sys.path.insert(0, str(root / 'scripts'))
-          from unixnu.util import clang_bin
-          edk2 = Path(os.environ['EDK2_DIR'])
-          tools = edk2 / 'BaseTools'
-          clang_dir = clang_bin(Path(os.environ['RUNNER_TEMP']) / 'db-clang-bin')
-          conf = Path(os.environ['RUNNER_TEMP']) / 'db-edk2-conf'
-          conf.mkdir(exist_ok=True)
-          for name in ('target', 'tools_def', 'build_rule'):
-              shutil.copy(tools / 'Conf' / f'{name}.template', conf / f'{name}.txt')
-          db = Path(os.environ['DB_SRC'])
-          packages = ':'.join([str(db), str(root / 'package'), str(edk2)])
-          env = dict(os.environ, WORKSPACE=str(db), EDK_TOOLS_PATH=str(tools), CONF_PATH=str(conf),
-                     PACKAGES_PATH=packages, PYTHON_COMMAND='python3', CLANG_BIN=str(clang_dir) + '/')
-          env['PATH'] = ':'.join([str(clang_dir), llvm_bin,
-                                  str(tools / 'BinWrappers/PosixLike'), str(tools / 'Source/C/bin'), env['PATH']])
-          cmd = ['build', '-p', 'DarwinBootPkg/DarwinBoot.dsc', '-a', 'AARCH64', '-b', 'RELEASE', '-t', 'CLANGPDB', '-n', '8']
-          subprocess.run(cmd, cwd=str(db), env=env, check=True)
-          efi = db / 'build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi'
-          assert efi.is_file() and efi.read_bytes()[:2] == b'MZ'
-          print('Built DarwinBoot.efi:', efi, efi.stat().st_size)
-          PY
-
-      - name: Restore cached Data seed
-        uses: actions/cache/restore@v4
-        with:
-          key: perseus-macos27-data-seed-v1-26C5035r
-          path: seed-cache
-
-      - name: Download already-patched v32 kernel and prepare runtime inputs
-        id: prep_inputs
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
-          mkdir -p "$RUNNER_TEMP/patched-art"
-          gh api -H "Accept: application/vnd.github+json" \
-            /repos/${{ github.repository }}/actions/artifacts/18397095870/zip > "$RUNNER_TEMP/patched-art.zip"
-          python3 -c "import zipfile; zipfile.ZipFile('$RUNNER_TEMP/patched-art.zip').extract('kernel.macho', '$RUNNER_TEMP/patched-art')"
-          mkdir -p "$WORK_DIR/kernel"
-          cp "$RUNNER_TEMP/patched-art/kernel.macho" "$WORK_DIR/kernel/kernel.macho"
           cd unixnu-deps/UniXNU
           ./unixnu build runtime -D "$GITHUB_WORKSPACE/device" --out "$GITHUB_WORKSPACE/out" \
-            --os "$OS_FLAG" --unique-chip-id 00000001 \
-            --data-ramdisk "$GITHUB_WORKSPACE/seed-cache/data.dbr"
-          test -f "$WORK_DIR/runtime/inputs.json"
-          cat "$WORK_DIR/runtime/inputs.json"
+            --os "$OS_FLAG" --unique-chip-id 00000001 "${SEED_ARGS[@]}"
+        } > "$RUNNER_TEMP/prep-runtime.log" 2>&1
+        rc=$?
+        cat "$RUNNER_TEMP/prep-runtime.log"
+        ls -la "$WORK_DIR/logs" "$WORK_DIR/runtime" || true
+        if [ "$rc" -ne 0 ] || [ ! -f "$WORK_DIR/runtime/inputs.json" ]; then
+          python3 "$RUNNER_TEMP/emit_diag.py" PREPFAIL "$RUNNER_TEMP/prep-runtime.log" "$WORK_DIR/logs/runtime.log"
+          exit 1
+        fi
+        touch "$RUNNER_TEMP/prep_ok"
+        cat "$WORK_DIR/runtime/inputs.json"
+    - name: Run v32 pack and publish outputs (annotations + branch + release)
+      if: always()
+      run: |
+        set -u
+        WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
+        if [ -z "$WORK_DIR" ]; then WORK_DIR="$PWD/out/perseus/$OS_PROFILE/${DEFCONFIG%_defconfig}"; fi
+        REL_DIR="$RUNNER_TEMP/rel-out"
+        mkdir -p "$REL_DIR" /tmp/rel-logs
+        # Run pack itself if runtime inputs are ready
+        if [ -f "$RUNNER_TEMP/prep_ok" ] && [ -f "$RUNNER_TEMP/darwinboot-loader/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi" ]; then
+          export PATH="$RUNNER_TEMP/mu_basecore/BaseTools/Source/C/bin:$PATH"
+          python3 device/scripts/pack-perseus-darwinboot.py \
+            --unixnu "$PWD/unixnu-deps/UniXNU" \
+            --device "$PWD/device" \
+            --out "$PWD/out" \
+            --os "$OS_FLAG" \
+            --unique-chip-id 00000001 \
+            --darwinboot-efi "$RUNNER_TEMP/darwinboot-loader/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi" \
+            --darwinboot-revision "e27fa7b0708023282b7bc9850e2b913efe96b51c" \
+            --output-dir "$WORK_DIR/boot-v32" > "$RUNNER_TEMP/pack-v32.log" 2>&1 || true
+        fi
 
-      - name: Run v32 pack and publish image + local-repro kit to public release
-        if: always()
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -u
-          WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
-          WORK_DIR="${WORK_DIR:-$PWD/out/perseus/$OS_PROFILE/${DEFCONFIG%_defconfig}}"
-          REL_DIR="$RUNNER_TEMP/release-v32"
-          mkdir -p "$REL_DIR"
-          rc=0
-          if [ "${{ steps.prep_inputs.outcome }}" = "success" ]; then
-            python3 device/scripts/pack-perseus-darwinboot.py \
-              --unixnu "$PWD/unixnu-deps/UniXNU" \
-              --device "$PWD/device" \
-              --out "$PWD/out" \
-              --os "$OS_FLAG" \
-              --unique-chip-id 00000001 \
-              --darwinboot-efi "$RUNNER_TEMP/darwinboot-loader/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi" \
-              --darwinboot-revision "e27fa7b0708023282b7bc9850e2b913efe96b51c" \
-              --output-dir "$WORK_DIR/boot-v32" > "$REL_DIR/pack-v32.log" 2>&1 || rc=$?
-          else
-            echo "prep_inputs did not succeed" > "$REL_DIR/pack-v32.log"
-            rc=1
-          fi
-          cat "$REL_DIR/pack-v32.log" || true
-          [ -f "$RUNNER_TEMP/darwinboot-loader/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi" ] && \
-            cp "$RUNNER_TEMP/darwinboot-loader/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi" "$REL_DIR/DarwinBoot.efi"
-          if [ -f "$WORK_DIR/kernel/kernel.macho" ]; then
-            gzip -1 -c "$WORK_DIR/kernel/kernel.macho" > "$REL_DIR/kernel.macho.gz"
-          fi
-          INP="$WORK_DIR/runtime/inputs.json"
-          if [ -f "$INP" ]; then
-            cp "$INP" "$REL_DIR/inputs.json"
-            python3 - "$INP" "$REL_DIR" <<'PYIN'
-          import json, shutil, sys
-          from pathlib import Path
-          inp = json.loads(Path(sys.argv[1]).read_text())
-          dst = Path(sys.argv[2])
-          for k, v in inp.get('inputs', {}).items():
-              src = Path(v['path'])
-              if src.is_file():
-                  shutil.copy2(src, dst / f"input_{k}_{src.name}")
-          (dst / 'inputs-meta.json').write_text(json.dumps({k: v for k, v in inp.items() if k != 'inputs'}, indent=2))
-          PYIN
-          fi
-          BDIR="$WORK_DIR/boot-v32"
-          for f in boot_perseus_v32_darwinboot.img manifest.json payload.json unixnu.toml; do
-            [ -f "$BDIR/$f" ] && cp "$BDIR/$f" "$REL_DIR/" || true
-          done
-          for lf in "$WORK_DIR/logs/"*.log "$WORK_DIR/runtime/logs/"*.log; do
-            [ -f "$lf" ] && cp "$lf" "$REL_DIR/ci_$(basename "$lf")" || true
-          done
-          find "$WORK_DIR" -maxdepth 3 \( -name 'device-tree.log' -o -name 'payload-adt.log' \) 2>/dev/null | while read -r lf; do
-            cp "$lf" "$REL_DIR/ci_$(basename "$lf")" || true
-          done
-          find out "$RUNNER_TEMP" -maxdepth 5 -name '*.log' 2>/dev/null | while read -r lf; do
-            safe=$(echo "$lf" | tr '/ ' '__' | tail -c 120)
-            cp "$lf" "$REL_DIR/log_${safe}" 2>/dev/null || true
-          done
-          TAG="v32-assets"
-          gh release create "$TAG" --title "perseus v32 assets" --notes "Automated v32 pack outputs" --target "$GITHUB_SHA" 2>/dev/null || true
-          ls -lh "$REL_DIR"
-          find "$REL_DIR" -maxdepth 1 -type f -print0 | xargs -0 -r gh release upload "$TAG" --clobber
-          if [ "$rc" -ne 0 ]; then
-            exit "$rc"
-          fi
+        # Always emit diagnostics via public annotations
+        python3 "$RUNNER_TEMP/emit_diag.py" PREPRUNTIME "$RUNNER_TEMP/prep-runtime.log" "$WORK_DIR/logs/runtime.log" "$WORK_DIR/logs/payload-*.log"
+        python3 "$RUNNER_TEMP/emit_diag.py" PACK "$RUNNER_TEMP/pack-v32.log" "$WORK_DIR/logs/device-tree.log" "$WORK_DIR/logs/payload-*.log" "$WORK_DIR/logs/payload-adt.log"
+
+        # Stage release and git branch outputs
+        export RUNNER_TEMP
+        cp "$RUNNER_TEMP/prep-runtime.log" /tmp/rel-logs/ 2>/dev/null || true
+        cp "$RUNNER_TEMP/pack-v32.log" /tmp/rel-logs/ 2>/dev/null || true
+        python3 "$RUNNER_TEMP/build_kit.py" "$REL_DIR" "$WORK_DIR" > /tmp/rel-logs/kit-build.log 2>&1 || true
+
+        # Try GitHub Release (capture stderr for annotation)
+        gh release create v32-assets --title "perseus v32 assets" --notes "v32 outputs" > /tmp/rel-logs/release-create.log 2>&1 || true
+        # stage parts cleanly into upload dir
+        mkdir -p "$REL_DIR/upload"
+        python3 - "$REL_DIR/kit" "$REL_DIR/upload" <<'PYSPLIT'
+        import sys, subprocess
+        from pathlib import Path
+        src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+        for p in sorted(src.iterdir()):
+            if not p.is_file(): continue
+            if p.stat().st_size > 90*1024*1024:
+                n = 0
+                with p.open('rb') as f:
+                    while True:
+                        chunk = f.read(90*1024*1024)
+                        if not chunk: break
+                        (dst / f"{p.name}.part{n:02d}").write_bytes(chunk)
+                        n += 1
+            else:
+                (dst / p.name).write_bytes(p.read_bytes())
+        (dst / 'INDEX.txt').write_text('\n'.join(f"{p.name} {p.stat().st_size}" for p in sorted(dst.iterdir())) + '\n')
+        PYSPLIT
+
+        gh release upload v32-assets "$REL_DIR/upload/"* --clobber > /tmp/rel-logs/release-upload.log 2>&1 || true
+        python3 "$RUNNER_TEMP/emit_diag.py" RELEASE /tmp/rel-logs/release-create.log /tmp/rel-logs/release-upload.log
+
+        # Also push outputs to public orphan branch v32-probe-outputs via git
+        (
+          mkdir -p "$RUNNER_TEMP/gitpub"
+          cp "$REL_DIR/upload/"* "$RUNNER_TEMP/gitpub/"
+          cd "$RUNNER_TEMP/gitpub"
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -qm "v32 probe outputs run ${{ github.run_id }}"
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git push --force origin HEAD:refs/heads/v32-probe-outputs
+        ) > /tmp/rel-logs/git-push.log 2>&1 || true
+        python3 "$RUNNER_TEMP/emit_diag.py" GITPUSH /tmp/rel-logs/git-push.log
+        ls -la "$REL_DIR/upload" || true
+        cat /tmp/rel-logs/git-push.log || true
+        exit 0
