@@ -204,7 +204,7 @@ jobs:
           cp "$OUT_MACHO" "$KERNEL_MACHO"
           echo "Tier 1 rewrite applied cleanly to $KERNEL_MACHO."
           echo "Re-sealing com.apple.kec.corecrypto __fips_hmacs after PAC rewrite (fixes FIPS Kernel POST -2074)..."
-          python3 "$GITHUB_WORKSPACE/scripts/seal-fileset-fips-hmacs.py" "$KERNEL_MACHO"
+          python3 "$GITHUB_WORKSPACE/device/scripts/seal-fileset-fips-hmacs.py" "$KERNEL_MACHO"
 
       - name: Apply SDM845/Perseus UFS-console-SMMU kernel patches and re-seal FIPS
         if: inputs.enable_swpac_tier1 == true && steps.kernel.outcome == 'success'
