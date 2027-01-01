@@ -1,0 +1,23 @@
+version = 1
+[boot]
+timeout = 0
+default = "xnu"
+[kits]
+autoload = false
+[[entry]]
+id = "xnu"
+title = "UniXNU"
+type = "xnu"
+path = "Payloads/kernel.macho"
+initrd = "Payloads/scratch-data.img"
+args = "debug=0x14e serial=3 keepsyms=1 wdt=-1 sw-pac=canonical sw-pac-rewrite=1 cs-lazy=1 smp=1 cpus=8 armcpu-self-ipi=1 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 timebase-hz=19200000 timebase-user=1 apfs-boot-shim=1 acm_fastsim=1 native-ufs-root=1 native-ufs-root-noverify=1 native-ufs-probe=0 sheng-data-persist=2 data-reset=1 validation_disables=0x11040 qcom-usb-debug=1 qcom-usb-ctl=1 -v"
+[[entry]]
+id = "reset"
+title = "Restart"
+type = "action"
+action = "reset"
+[[entry]]
+id = "shutdown"
+title = "Power off"
+type = "action"
+action = "shutdown"
