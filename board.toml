@@ -57,8 +57,6 @@ size_mib = 64
 kernel_args = [
   "debug=0x14e",
   "serial=3",
-  "wdt=-1",
-  "sheng-disable-watchdogd=1",
   "sw-pac=canonical",
   "sw-pac-rewrite=1",
   "cs-lazy=1",
@@ -71,7 +69,6 @@ kernel_args = [
   "native-ufs-root=1",
   "native-ufs-root-noverify=1",
   "kt_fixed_zones=120",
-  "-no_slto_panic",
   "use_contiguous_hint=0",
 ]
 
