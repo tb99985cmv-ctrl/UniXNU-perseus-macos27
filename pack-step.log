@@ -1,0 +1,45 @@
+USING _lzma = /tmp/lzma5212_out/_lzma.cpython-310-x86_64-linux-gnu.so
+PRE-CHECK replace_loader OK: {'loader_guid': '1b64af87-8415-4b57-9b16-680d70913b9f', 'loader_sha256': 'da5022d27ec9b0afbccf674ad54956c1c4f563be851b630390dae53c2d1a4e8c', 'loader_bytes': 48640, 'preserved_modules': 94}
+CTX_WORK = /home/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/work-out/perseus/macos-27.3-26C5035r/perseus_macos
+kernel sha256: b810966ae71ef5e1ed0bcfef1f24cded7c104005251acbbf023a0399b7f4a7f8
+data_ramdisk sha256 OK ae2d93e9946693306f99126b532148ab44b8538de4f6d8d077927532e920fd16 input_data_ramdisk_data.dbr
+trust_cache sha256 OK 7dcc1e7b2f6b5ff09d88c8e7f036c9662569d966b1fcf08edd07704b8e47d911 input_trust_cache_owner-trust.bundle
+gpu_addon sha256 OK d8c6508f782c7c3f110b7bb6c1961b9e563a8d1df904480219139b87bcf3c0e9 input_gpu_addon_desktop-addon.bin
+RUNNING: /usr/bin/python3.10 /home/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/scripts/pack-perseus-darwinboot.py --unixnu /home/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/uni --device /home/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device --out /home/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/work-out --os macos-27 --unique-chip-id 00000001 --darwinboot-efi /home/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/kit/DarwinBoot.efi --darwinboot-revision e27fa7b0708023282b7bc9850e2b913efe96b51c --output-dir /home/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/work-out/perseus/macos-27.3-26C5035r/perseus_macos/boot-v32
+PACK RC = 0
+=== STDOUT ===
+== payload
+== kernel args: debug=0x14e serial=3 keepsyms=1 wdt=-1 sw-pac=canonical sw-pac-rewrite=1 cs-lazy=1 smp=1 cpus=8 armcpu-self-ipi=1 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 timebase-hz=24000000 timebase-user=1 apfs-boot-shim=1 acm_fastsim=1 native-ufs-root=1 native-ufs-root-noverify=1 native-ufs-probe=0 sheng-data-persist=2 data-reset=1 sheng-disable-watchdogd=1 validation_disables=0x11040 qcom-usb-debug=1 qcom-usb-ctl=1 -v
++ /usr/bin/dtc -I dts -O dtb -o /home/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/work-out/perseus/macos-27.3-26C5035r/perseus_macos/device-tree/hardware.dtb -i /home/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/socs/sdm845/dts /home/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/dts/perseus.dts
+== payload: /home/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/work-out/perseus/macos-27.3-26C5035r/perseus_macos/payload/payload.img (256 MiB)
+== next: run ./unixnu bootimg to pack this payload into the boot image
+ADT AAPL,phandle aliases added: 1
+{
+  "schema": "perseus-darwinboot-v32",
+  "kernel_sha256": "b810966ae71ef5e1ed0bcfef1f24cded7c104005251acbbf023a0399b7f4a7f8",
+  "adt_sha256": "c0369b15d2a5b8dc868e428cfde37cf867c4f2f4dfd48db85740ec4e63f6efaf",
+  "data_seed_sha256": "ae2d93e9946693306f99126b532148ab44b8538de4f6d8d077927532e920fd16",
+  "data_volume_uuid": "4D30405A-82A9-467C-8814-33244E3E1ADD",
+  "trust_bundle_sha256": "7dcc1e7b2f6b5ff09d88c8e7f036c9662569d966b1fcf08edd07704b8e47d911",
+  "boot_shims_addon_sha256": "d8c6508f782c7c3f110b7bb6c1961b9e563a8d1df904480219139b87bcf3c0e9",
+  "fat_sha256": "205e9f2b2e29c0558fcd75788a9dc445c5e54c24d8d081660eb7dea968b881ac",
+  "unxnfat1_sha256": "c22d000c04a11131810a507ce69d6ed3d015e077b28682aa855e2f32e1b1d7fd",
+  "unxnfat1_bytes": 54684912,
+  "boot_img": "boot_perseus_v32_darwinboot.img",
+  "boot_img_bytes": 56442880,
+  "boot_img_sha256": "09259f21ecbeda61845414a78e036c8d1ceee7834a378835971fedf354ea27c8",
+  "unixnu_toml_sha256": "ce596f97b8e018136aa4cdbcb442bc2cab9dc8f9f771060da653fee9e6aca020",
+  "darwinboot_revision": "e27fa7b0708023282b7bc9850e2b913efe96b51c",
+  "darwinboot_loader": {
+    "loader_guid": "1b64af87-8415-4b57-9b16-680d70913b9f",
+    "loader_sha256": "da5022d27ec9b0afbccf674ad54956c1c4f563be851b630390dae53c2d1a4e8c",
+    "loader_bytes": 48640,
+    "preserved_modules": 94,
+    "embedded_previous_loader_sha256": "78cbdb225a815c8b2d3d6db7fc91f7397f2e6a8621a2a5d3f03e7cdec5a6b919"
+  }
+}
+
+=== STDERR ===
+
+RESULT_IMG_BYTES: 56442880
+RESULT_IMG_SHA256: 09259f21ecbeda61845414a78e036c8d1ceee7834a378835971fedf354ea27c8
