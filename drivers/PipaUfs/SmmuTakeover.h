@@ -78,21 +78,29 @@ static UfsSmmuPlan planUfsSmmuBank(uint16_t stream, uint64_t dma, uint64_t bytes
 }
 
 #if defined(UFS_SMMU_FIRMWARE_BYPASS)
-// The firmware's own pass-through: exactly one stream-match group for the stream, without a mask, S2CR TRANSLATE to a context
-// bank whose stage 1 is off (SCTLR.M=0) with VA64 set, the path the firmware's UFS DMA used. It is taken as it is and nothing
-// is written. pipa (SM8250, 2026-10-23): UEFI leaves 0xe0 on bank 3 and 0x4e0 on bank 2 this way (SCTLR 0x009f00e0,
-// CBAR 0x1f000, CBA2R 1). `checked` is the bank planner's refusal, which has already checked the geometry and DMA width.
+// The firmware's own pass-through: exactly one stream-match group for the stream, with the board's required mask,
+// S2CR TRANSLATE to a context bank whose stage 1 is off (SCTLR.M=0) with VA64 set, the path the firmware's UFS DMA used.
+// It is taken as it is and nothing is written. pipa (SM8250, 2026-10-23) uses an unmasked group; perseus (SDM845,
+// 2027-01-01) uses SMR 0x800f00e0 on bank 2. `checked` is the bank planner's refusal, which has already checked
+// the geometry and DMA width.
 template <class Read>
 static UfsSmmuPlan planUfsSmmuFirmware(uint16_t stream, Read read, const UfsSmmuPlan &checked)
 {
   UfsSmmuPlan p;
   p.pages = checked.pages;
   unsigned count = read(0x20) & 255, banks = read(0x24) & 255, matches = 0;
+#ifdef UFS_STREAM_MASK
+  const uint32_t requiredMask = UFS_STREAM_MASK;
+#else
+  const uint32_t requiredMask = 0;
+#endif
   if (count > 128) count = 128;
   for (unsigned i = 0; i < count; ++i) {
     uint32_t smr = read(0x800 + 4 * i);
     if (!(smr & 0x80000000U) || ((smr ^ stream) & 0xffff & ~((smr >> 16) & 0x7fff)) != 0) continue;
-    if (++matches > 1 || (smr & 0x7fff0000U)) {p.error = "conflicting UFS stream mapping"; return p;}
+    if (++matches > 1 || ((smr >> 16) & 0x7fff) != requiredMask) {
+      p.error = "conflicting UFS stream mapping"; return p;
+    }
     p.slot = i; p.smr = smr; p.s2cr = read(0xc00 + 4 * i);
   }
   if (!matches) {p.error = "no firmware UFS stream mapping"; return p;}

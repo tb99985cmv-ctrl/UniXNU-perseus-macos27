@@ -46,6 +46,9 @@
 // stream (its kernel leaves the UFS outside the SMMU); the second ID is surveyed too (native-ufs-probe=16).
 #define UFS_STREAM                    0x0e0
 #define UFS_STREAM_ALT                0x4e0
+// Perseus UEFI leaves a masked stream group (SMR 0x800f00e0), covering UFS IDs 0xe0-0xef.
+// Reuse that exact firmware group rather than creating an incomplete unmasked mapping.
+#define UFS_STREAM_MASK               0x000f
 // UEFI leaves both streams on context banks with stage 1 off (survey 2026-10-23); NativeUfs keeps that mapping as it is
 // (SmmuTakeover.h planUfsSmmuFirmware) instead of mapping its own bank.
 #define UFS_SMMU_FIRMWARE_BYPASS      1
