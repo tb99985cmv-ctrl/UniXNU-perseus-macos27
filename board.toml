@@ -16,7 +16,7 @@ unixnu = "../unixnu-deps/UniXNU"
 "macos-27.3-26C5035r" = "perseus_macos_defconfig"
 
 [components]
-include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "VerifiedRoot", "RamBlock"]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "VerifiedRoot", "RamBlock", "SoftwareAES"]
 
 [device_tree]
 source = "device:dts/perseus.dts"
@@ -43,8 +43,9 @@ archives = [
   "build-verified-root-key.py",
   "build-perseus-swpac.py",
   "build-perseus-usbdebug.py",
+  "device:scripts/build-perseus-software-aes.py",
 ]
-embedded_components = { ArmCpu = "build-pipa-armcpu.py", RamBlock = "build-perseus-ufs.py" }
+embedded_components = { ArmCpu = "build-pipa-armcpu.py", RamBlock = "build-perseus-ufs.py", SoftwareAES = "device:scripts/build-perseus-software-aes.py" }
 
 [kernel.prelink]
 tool = "kits/XnuPrelink/emit_prelink.py"
@@ -75,7 +76,7 @@ kernel_args = [
   "kt_fixed_zones=120",
   "-no_slto_panic",
   "use_contiguous_hint=0",
-  "timebase-hz=24000000",
+  "timebase-hz=19200000",
   "timebase-user=1",
   "apfs-boot-shim=1",
   "acm_fastsim=1",
@@ -84,7 +85,6 @@ kernel_args = [
   "native-ufs-probe=0",
   "sheng-data-persist=2",
   "data-reset=1",
-  "sheng-disable-watchdogd=1",
   "validation_disables=0x11040",
   "qcom-usb-debug=1",
   "qcom-usb-ctl=1",
