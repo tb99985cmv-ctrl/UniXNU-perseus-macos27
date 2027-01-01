@@ -1,0 +1,17 @@
+{
+  "inputs": {
+    "data_ramdisk": {
+      "path": "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/data.dbr",
+      "sha256": "7636d781a8af5a462e48c07266d3cb460f482b659385d8c6d8e32a2fe7dda14a"
+    },
+    "trust_cache": {
+      "path": "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/owner-trust.bundle",
+      "sha256": "7dcc1e7b2f6b5ff09d88c8e7f036c9662569d966b1fcf08edd07704b8e47d911"
+    },
+    "gpu_addon": {
+      "path": "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/desktop-addon.bin",
+      "sha256": "d8c6508f782c7c3f110b7bb6c1961b9e563a8d1df904480219139b87bcf3c0e9"
+    }
+  },
+  "data_volume_uuid": "A8E070FC-A146-4CB4-8E9E-D41CA24CF3B6"
+}
