@@ -128,9 +128,12 @@ static bool findRootLayout (RootLayout *layout, const char **why)
   }
   static const char unixnuName[] = "unixnu";
   static const char userdataName[] = "userdata";
-  bool unixnuFound = false, userdataFound = false;
+  bool unixnuFound = false, userdataFound = false, overrideFound = false;
   uint64_t unixnuFirst = 0, unixnuLast = 0;
   uint64_t userdataFirst = 0, userdataLast = 0;
+  uint64_t overrideFirst = 0, overrideLast = 0;
+  char overridePart[36] = {};
+  bool hasOverride = PE_parse_boot_argn ("native-ufs-part", overridePart, sizeof (overridePart)) && overridePart[0] != 0;
   for (uint32_t index = 0; index < count; index++) {
     const uint8_t *entry = gScratch + index * 128;
     if (!rootEntryUsed (entry)) continue;
@@ -146,7 +149,15 @@ static bool findRootLayout (RootLayout *layout, const char **why)
         return false;
       }
     }
-    if (rootNameEquals (entry, unixnuName, sizeof (unixnuName))) {
+    if (hasOverride && rootNameEquals (entry, overridePart, sizeof (overridePart))) {
+      if (overrideFound) {
+        *why = "duplicate root partition";
+        return false;
+      }
+      overrideFirst = entryFirst;
+      overrideLast = entryLast;
+      overrideFound = true;
+    } else if (!hasOverride && rootNameEquals (entry, unixnuName, sizeof (unixnuName))) {
       if (unixnuFound) {
         *why = "duplicate unixnu partition";
         return false;
@@ -154,7 +165,7 @@ static bool findRootLayout (RootLayout *layout, const char **why)
       unixnuFirst = entryFirst;
       unixnuLast = entryLast;
       unixnuFound = true;
-    } else if (rootNameEquals (entry, userdataName, sizeof (userdataName))) {
+    } else if (!hasOverride && rootNameEquals (entry, userdataName, sizeof (userdataName))) {
       if (userdataFound) {
         *why = "duplicate userdata partition";
         return false;
@@ -164,7 +175,14 @@ static bool findRootLayout (RootLayout *layout, const char **why)
       userdataFound = true;
     }
   }
-  if (unixnuFound) {
+  if (hasOverride) {
+    if (!overrideFound) {
+      *why = "no native-ufs-part partition";
+      return false;
+    }
+    layout->userdataFirst = overrideFirst;
+    layout->userdataLast = overrideLast;
+  } else if (unixnuFound) {
     layout->userdataFirst = unixnuFirst;
     layout->userdataLast = unixnuLast;
   } else if (userdataFound) {

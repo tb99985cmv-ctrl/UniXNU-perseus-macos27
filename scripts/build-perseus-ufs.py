@@ -374,9 +374,13 @@ if ARCH == 'arm64e':
     *why = "invalid root partition range";
     return false;
   }'''
-        if old_gpt not in rl_text:
+        if old_gpt in rl_text:
+            rl_text = rl_text.replace(old_gpt, new_gpt, 1)
+        elif 'PE_parse_boot_argn ("native-ufs-part", overridePart, sizeof (overridePart))' not in rl_text:
             sys.exit('build-pipa-ufs: unexpected RootLayout.h GPT lookup block')
-        (out / 'RootLayout.h').write_text(rl_text.replace(old_gpt, new_gpt, 1))
+        # The current upstream layout already prefers unixnu over userdata. The device copy also
+        # carries native-ufs-part= support, so copy it verbatim after the integration check above.
+        (out / 'RootLayout.h').write_text(rl_text)
 
     glue_cpp = out / 'PipaSourceStorageGlue.cpp'
     glue_cpp.write_text(r'''// SPDX-License-Identifier: BSD-2-Clause-Patent
