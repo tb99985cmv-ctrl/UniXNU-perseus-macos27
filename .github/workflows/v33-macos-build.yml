@@ -1,0 +1,539 @@
+name: Perseus v33 SoftwareAES macOS 27.3 Build
+
+on:
+  push:
+    branches:
+      - "perseus-v33-software-aes"
+  workflow_dispatch:
+    inputs:
+      os_profile:
+        description: "Target OS profile for native macOS SW-PAC kernel"
+        required: true
+        default: "macos-27.3"
+        type: choice
+        options:
+          - macos-27.3
+      enable_swpac_tier1:
+        description: "Run Tier 1 static ARM64e PAC/LRCPC/PSTATE rewriter on kernel.macho"
+        required: false
+        default: true
+        type: boolean
+      xcode:
+        description: "Xcode version on macos-26 (e.g. 26.6, or 'auto' to pick 26.6 / newest installed)"
+        required: false
+        default: "auto"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: perseus-macos-build-${{ github.run_id }}-${{ github.run_attempt }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: perseus-macos-27.3-swpac-${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-26 (ARM runner) repeatedly fails to assign a runner in 15+ minutes and gets cancelled;
+        # macos-26-intel assigns in ~8s and compiles XNU cleanly with Xcode clang (Apple 4-arg __ptrauth).
+        runner: ["macos-26-intel"]
+    env:
+      TARGET_ID: perseus-macos-27.3
+      OS_FLAG: macos-27
+      OS_PROFILE: macos-27.3-26C5035r
+      DEFCONFIG: perseus_macos_defconfig
+
+    steps:
+      - name: Checkout perseus device repository
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Select Xcode and install build tools
+        env:
+          XCODE_INPUT: ${{ inputs.xcode }}
+        run: |
+          set -euo pipefail
+          if [ -z "$XCODE_INPUT" ] || [ "$XCODE_INPUT" = "auto" ]; then
+            if [ -d /Applications/Xcode_26.6.app ]; then
+              XCODE_APP="/Applications/Xcode_26.6.app"
+            else
+              XCODE_APP=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+            fi
+          else
+            XCODE_APP="/Applications/Xcode_${XCODE_INPUT}.app"
+          fi
+          if [ -z "$XCODE_APP" ] || [ ! -d "$XCODE_APP" ]; then
+            echo "Xcode not found: $XCODE_APP" >&2
+            ls -d /Applications/Xcode*.app || true
+            exit 1
+          fi
+          DEV_DIR="$XCODE_APP/Contents/Developer"
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$DEV_DIR"
+          echo "DEVELOPER_DIR=$DEV_DIR" >> "$GITHUB_ENV"
+          export DEVELOPER_DIR="$DEV_DIR"
+          xcodebuild -version
+          xcrun --sdk macosx clang --version
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          # Only install tiny bottle packages actually needed for XNU cross-compile on macOS (Xcode provides clang/linker).
+          (brew install --only-bottle dtc unifdef || brew install dtc unifdef) || true
+          (brew install --only-bottle lzfse || true) || true
+          (brew install --only-bottle mtools || brew install mtools)
+          command -v mformat
+          command -v mcopy
+          # Official UniXNU macOS CI uses blacktop/tap/ipsw to fetch AEA keys for OS disk image decryption.
+          brew list --versions ipsw || brew install blacktop/tap/ipsw
+          command -v ipsw
+          # Homebrew dropped Intel Tahoe bottles for llvm/lld/cmake (source builds would exceed CI time limits).
+          # Install prebuilt osx-64 binaries from conda-forge via micromamba (no source compilation).
+          MM_DIR="$RUNNER_TEMP/micromamba"
+          mkdir -p "$MM_DIR"
+          curl -fL --retry 3 --max-time 120 -o "$MM_DIR/mm.tar.bz2" "https://micro.mamba.pm/api/micromamba/osx-64/latest"
+          tar -xjf "$MM_DIR/mm.tar.bz2" -C "$MM_DIR"
+          MM_PREFIX="$RUNNER_TEMP/mm-llvm"
+          "$MM_DIR/bin/micromamba" create -y --override-channels -c conda-forge -p "$MM_PREFIX" \
+            clang=20 lld=20 llvm=20 cmake
+          ls -la "$MM_PREFIX/bin/clang" "$MM_PREFIX/bin/llvm-lib" "$MM_PREFIX/bin/lld-link" "$MM_PREFIX/bin/cmake"
+          "$MM_PREFIX/bin/clang" --version
+          echo "MM_PREFIX=$MM_PREFIX" >> "$GITHUB_ENV"
+          # Use prebuilt conda-forge llvm-objcopy 20 (osx-64) with bundled dylibs from our own Release (avoids slow source-only Homebrew llvm on Intel).
+          mkdir -p "$RUNNER_TEMP/llvm-oc"
+          curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/llvm-oc.tar.gz" \
+            https://github.com/tb99985cmv-ctrl/UniXNU-perseus-macos27/releases/download/toolchain-prebuilt-v1/llvm-objcopy-osx64.tar.gz
+          tar -xzf "$RUNNER_TEMP/llvm-oc.tar.gz" -C "$RUNNER_TEMP/llvm-oc"
+          xattr -cr "$RUNNER_TEMP/llvm-oc" || true
+          echo "$RUNNER_TEMP/llvm-oc/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/llvm-oc/bin:$PATH"
+          command -v llvm-objcopy
+          llvm-objcopy --version
+          python3 -m pip install --user pbxproj
+
+      - name: Clone UniXNU upstream (recursive submodules)
+        run: |
+          set -euo pipefail
+          mkdir -p unixnu-deps
+          git clone --depth 1 --recurse-submodules --shallow-submodules \
+            https://github.com/UniXNU/UniXNU.git unixnu-deps/UniXNU
+          git -C unixnu-deps/UniXNU rev-parse HEAD | tee "$RUNNER_TEMP/unixnu-upstream-sha.txt"
+
+      - name: Defconfig, fetch OS sources, and assemble source tree
+        id: prepare
+        run: |
+          set -euo pipefail
+          UNIXNU_DIR="$PWD/unixnu-deps/UniXNU"
+          DEVICE_DIR="$PWD/device"
+          OUT_DIR="$PWD/out"
+          mkdir -p "$OUT_DIR"
+          OS_ARGS=(--os "$OS_FLAG")
+
+          cd "$UNIXNU_DIR"
+          ./unixnu defconfig "$DEFCONFIG" -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+          ./unixnu status --json -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" | tee "$RUNNER_TEMP/status-${TARGET_ID}.json"
+          ./unixnu fetch -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+          ./unixnu ipsw info -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" || true
+          ./unixnu ipsw fetch -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+          ./unixnu tree -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}"
+
+          WORK_DIR="$(python3 -c "import json; d=json.load(open('$RUNNER_TEMP/status-${TARGET_ID}.json')); print(d.get('work') or d.get('output') or '')")"
+          if [ -z "$WORK_DIR" ]; then
+            WORK_DIR="$OUT_DIR/perseus/$OS_PROFILE/${DEFCONFIG%_defconfig}"
+          fi
+          echo "work_dir=$WORK_DIR" >> "$GITHUB_OUTPUT"
+          echo "WORK_DIR=$WORK_DIR"
+
+      - name: Identify XNU incremental cache key
+        id: xnu_cache_key
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, os, subprocess
+          version = subprocess.check_output(['xcodebuild', '-version']) + subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-version'])
+          key = 'perseus-swpac-xnu-v1-' + hashlib.sha256(version).hexdigest()[:16]
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('key=' + key + '\n')
+          PYTHON
+
+      - name: Restore XNU objects and SDK cache
+        id: xnu_cache
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.xnu_cache_key.outputs.key }}-${{ github.run_id }}
+          restore-keys: ${{ steps.xnu_cache_key.outputs.key }}-
+          path: |
+            ${{ steps.prepare.outputs.work_dir }}/xnu-inputs.json
+            ${{ steps.prepare.outputs.work_dir }}/tree/.cache/xnu-work
+            ${{ steps.prepare.outputs.work_dir }}/tree/.cache/fakeroot
+            ${{ steps.prepare.outputs.work_dir }}/tree/build/xnu
+
+      - name: Build BaseTools, TianoCompress and latest pinned DarwinBoot loader (e27fa7b)
+        run: |
+          set -euo pipefail
+          EDK2_DIR="$RUNNER_TEMP/mu_basecore"
+          mkdir -p "$EDK2_DIR"
+          cd "$EDK2_DIR"
+          git init -q
+          git remote add origin https://github.com/microsoft/mu_basecore.git
+          git fetch --depth 1 origin cfb93724a06ff86ff5ba971413368a7809ee42a5
+          git checkout -q FETCH_HEAD
+          git submodule update --init --depth 1 \
+            MdePkg/Library/MipiSysTLib/mipisyst \
+            BaseTools/Source/C/BrotliCompress/brotli
+          make -C BaseTools/Source/C -j"$(sysctl -n hw.ncpu)" > "$RUNNER_TEMP/basetools-c.log" 2>&1 || {
+            tail -n 120 "$RUNNER_TEMP/basetools-c.log"
+            exit 1
+          }
+          ls -la BaseTools/Source/C/bin/{TianoCompress,GenFw,GenFfs,GenFv}
+          echo "$EDK2_DIR/BaseTools/Source/C/bin" >> "$GITHUB_PATH"
+
+          # Build upstream latest DarwinBoot (32 MiB L2 block alignment, PoC icache clean, EBS retry fix).
+          DB_SRC="$RUNNER_TEMP/darwinboot-loader"
+          mkdir -p "$DB_SRC"
+          cd "$DB_SRC"
+          git init -q
+          git remote add origin https://github.com/UniXNU/DarwinBoot.git
+          git fetch --depth 1 origin e27fa7b0708023282b7bc9850e2b913efe96b51c
+          git checkout -q FETCH_HEAD
+          git rev-parse HEAD | tee "$RUNNER_TEMP/darwinboot-revision.txt"
+
+          DB_SRC="$DB_SRC" EDK2_DIR="$EDK2_DIR" python3 - <<'PY'
+          import os, shutil, subprocess, sys
+          from pathlib import Path
+          llvm_bin = os.environ['MM_PREFIX'] + '/bin'
+          os.environ['PATH'] = llvm_bin + ':' + os.environ['PATH']
+          root = Path(os.environ['GITHUB_WORKSPACE']) / 'unixnu-deps/UniXNU'
+          sys.path.insert(0, str(root / 'scripts'))
+          from unixnu.util import clang_bin
+          edk2 = Path(os.environ['EDK2_DIR'])
+          tools = edk2 / 'BaseTools'
+          clang_dir = clang_bin(Path(os.environ['RUNNER_TEMP']) / 'db-clang-bin')
+          conf = Path(os.environ['RUNNER_TEMP']) / 'db-edk2-conf'
+          conf.mkdir(exist_ok=True)
+          for name in ('target', 'tools_def', 'build_rule'):
+              shutil.copy(tools / 'Conf' / f'{name}.template', conf / f'{name}.txt')
+          db = Path(os.environ['DB_SRC'])
+          packages = ':'.join([str(db), str(root / 'package'), str(edk2)])
+          env = dict(os.environ, WORKSPACE=str(db), EDK_TOOLS_PATH=str(tools), CONF_PATH=str(conf),
+                     PACKAGES_PATH=packages, PYTHON_COMMAND='python3', CLANG_BIN=str(clang_dir) + '/')
+          env['PATH'] = ':'.join([str(clang_dir), llvm_bin,
+                                  str(tools / 'BinWrappers/PosixLike'), str(tools / 'Source/C/bin'), env['PATH']])
+          cmd = ['build', '-p', 'DarwinBootPkg/DarwinBoot.dsc', '-a', 'AARCH64', '-b', 'RELEASE', '-t', 'CLANGPDB', '-n', '8']
+          subprocess.run(cmd, cwd=str(db), env=env, check=True)
+          efi = db / 'build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi'
+          assert efi.is_file() and efi.read_bytes()[:2] == b'MZ'
+          print('Built DarwinBoot.efi:', efi, efi.stat().st_size)
+          PY
+
+      - name: Restore Data seed cache
+        id: dataseed_cache
+        uses: actions/cache/restore@v4
+        with:
+          key: perseus-macos27-data-seed-v1-26C5035r
+          path: seed-cache
+
+      - name: Build XNU kernel (with SW-PAC archives) and prepare official runtime Data seed/trust/bootshim
+        id: kernel
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          UNIXNU_IPSW_JOBS: "64"
+        run: |
+          set -euo pipefail
+          UNIXNU_DIR="$PWD/unixnu-deps/UniXNU"
+          DEVICE_DIR="$PWD/device"
+          OUT_DIR="$PWD/out"
+          OS_ARGS=(--os "$OS_FLAG")
+          mkdir -p seed-cache
+          if [ -f "$PWD/seed-cache/data.dbr" ]; then
+            SEED_ARGS=(--data-ramdisk "$PWD/seed-cache/data.dbr")
+            echo "Reusing cached Data seed: $PWD/seed-cache/data.dbr"
+          else
+            SEED_ARGS=(--init-data)
+            echo "First-install Data seed generation (--init-data)"
+          fi
+          cd "$UNIXNU_DIR"
+          ./unixnu build runtime kernel -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" --unique-chip-id 00000001 "${SEED_ARGS[@]}" 2>&1 | tee "$RUNNER_TEMP/kernel-${TARGET_ID}.log"
+          rc="${PIPESTATUS[0]}"
+          if [ "$rc" -ne 0 ]; then
+            echo "Build failed; last lines of runtime.log (if any):"
+            find "$OUT_DIR" -name runtime.log -exec tail -n 120 {} \; || true
+            exit "$rc"
+          fi
+          exit "$rc"
+
+      - name: Save Data seed immediately for subsequent builds
+        if: steps.kernel.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
+          mkdir -p seed-cache
+          if [ -f "$WORK_DIR/runtime/data.dbr" ]; then
+            cp -f "$WORK_DIR/runtime/data.dbr" seed-cache/data.dbr
+          fi
+          ls -lh seed-cache/data.dbr || true
+
+      - name: Persist Data seed cache entry
+        if: steps.kernel.outcome == 'success' && steps.dataseed_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          key: perseus-macos27-data-seed-v1-26C5035r
+          path: seed-cache
+
+      - name: Save XNU incremental build cache
+        if: steps.kernel.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.xnu_cache_key.outputs.key }}-${{ github.run_id }}
+          path: |
+            ${{ steps.prepare.outputs.work_dir }}/xnu-inputs.json
+            ${{ steps.prepare.outputs.work_dir }}/tree/.cache/xnu-work
+            ${{ steps.prepare.outputs.work_dir }}/tree/.cache/fakeroot
+            ${{ steps.prepare.outputs.work_dir }}/tree/build/xnu
+
+      - name: SoftwareAES exact collection binding (pass-1 fixture -> relink & pass-2 prelink)
+        id: sw_aes_pass2
+        if: steps.kernel.outcome == 'success'
+        run: |
+          set -euo pipefail
+          UNIXNU_DIR="$PWD/unixnu-deps/UniXNU"
+          DEVICE_DIR="$PWD/device"
+          OUT_DIR="$PWD/out"
+          OS_ARGS=(--os "$OS_FLAG")
+          WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
+          WORK_DIR="$(python3 -c "import os,sys; print(os.path.abspath(sys.argv[1]))" "$WORK_DIR")"
+          KERNEL_MACHO="$WORK_DIR/kernel/kernel.macho"
+          test -f "$KERNEL_MACHO"
+          TREE_DIR="$WORK_DIR/tree"
+          AES_DIR="$TREE_DIR/build/perseus-software-aes"
+          ARCHIVE="$AES_DIR/libPerseusSoftwareAES.a"
+          test -f "$ARCHIVE" -a -f "$AES_DIR/audit.json"
+          python3 - "$AES_DIR/audit.json" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          assert d['provisional'] is True, f"pass-1 archive not provisional: {d['provisional']}"
+          PY
+          strings "$KERNEL_MACHO" | grep -F 'SoftwareAES: IOAESAccelerator registered' >/dev/null
+          nm "$KERNEL_MACHO" | grep -E '_sheng_software_aes_probe([^A-Za-z0-9_]|$)' >/dev/null
+          PASS1_SHA=$(shasum -a 256 "$KERNEL_MACHO" | awk '{print $1}')
+          echo "pass-1 kernel.macho sha256: $PASS1_SHA"
+
+          python3 "$DEVICE_DIR/scripts/gen-perseus-aes-fixture.py" \
+            --kernel-macho "$KERNEL_MACHO" \
+            --out "$AES_DIR/active-fixture.json" \
+            --unixnu "$WORK_DIR/tree"
+
+          (cd "$TREE_DIR" && UNIXNU_DEVICE="$DEVICE_DIR" python3 "$DEVICE_DIR/scripts/build-perseus-software-aes.py")
+          python3 - "$AES_DIR/audit.json" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          assert d['provisional'] is False, "pass-2 archive still provisional"
+          assert d['object_sha256']['NativeAES.late.o'], "missing NativeAES.late.o audit hash"
+          PY
+
+          RAW_K="$TREE_DIR/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
+          test -f "$RAW_K"
+          rm -f "$RAW_K"
+          mkdir -p seed-cache
+          if [ -f "$PWD/seed-cache/data.dbr" ]; then
+            SEED_ARGS=(--data-ramdisk "$PWD/seed-cache/data.dbr")
+          else
+            SEED_ARGS=(--init-data)
+          fi
+          cd "$UNIXNU_DIR"
+          ./unixnu build runtime kernel -D "$DEVICE_DIR" --out "$OUT_DIR" "${OS_ARGS[@]}" --unique-chip-id 00000001 "${SEED_ARGS[@]}" 2>&1 | tee "$RUNNER_TEMP/kernel-${TARGET_ID}-pass2.log"
+
+          test -f "$KERNEL_MACHO"
+          PASS2_SHA=$(shasum -a 256 "$KERNEL_MACHO" | awk '{print $1}')
+          echo "pass-2 kernel.macho sha256: $PASS2_SHA"
+          test "$PASS1_SHA" != "$PASS2_SHA"
+          strings "$KERNEL_MACHO" | grep -F 'SoftwareAES: IOAESAccelerator registered' >/dev/null
+          python3 - "$WORK_DIR/kernel/kernel.json" "$AES_DIR/active-fixture.json" "$AES_DIR/audit.json" <<'PY'
+          import json, sys
+          rec = json.load(open(sys.argv[1]))
+          fx = json.load(open(sys.argv[2]))
+          audit = json.load(open(sys.argv[3]))
+          assert audit['provisional'] is False, "build_archives reverted archive to provisional in pass 2"
+          slide = int(fx.get('collection_slide', '0'), 16)
+          branches = {e['symbol']: int(e['target'], 16) for e in rec.get('native_original_branches', [])}
+          missing, mismatched = [], {}
+          for name in audit['branch_symbols']:
+              exp = (int(fx['bindings'][name], 16) + slide) & ((1 << 64) - 1)
+              if name not in branches:
+                  missing.append(name)
+              elif branches[name] != exp:
+                  mismatched[name] = (hex(branches[name]), hex(exp))
+          print(f"SoftwareAES pass-2 original branches verified: {len(audit['branch_symbols']) - len(missing) - len(mismatched)}/{len(audit['branch_symbols'])}")
+          if missing or mismatched:
+              raise SystemExit(f'SoftwareAES branch relocation mismatch: missing={missing[:8]} mismatched={dict(list(mismatched.items())[:8])}')
+          PY
+
+      - name: Run Tier 1 static ARM64e PAC rewriter on kernel.macho
+        id: swpac_tier1
+        if: inputs.enable_swpac_tier1 != false && steps.kernel.outcome == 'success' && steps.sw_aes_pass2.outcome == 'success'
+        run: |
+          set -euo pipefail
+          WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
+          KERNEL_MACHO="$WORK_DIR/kernel/kernel.macho"
+          test -f "$KERNEL_MACHO"
+          OUT_MACHO="$WORK_DIR/kernel/kernel.swpac.macho"
+          python3 device/scripts/rewrite-arm64e-pac.py \
+            "$KERNEL_MACHO" \
+            --output "$OUT_MACHO" \
+            --allow-arm64 --verify --stats --json | tee "$RUNNER_TEMP/swpac-tier1-${TARGET_ID}.json"
+          cp "$OUT_MACHO" "$KERNEL_MACHO"
+          echo "Tier 1 rewrite applied cleanly to $KERNEL_MACHO."
+          echo "Re-sealing com.apple.kec.corecrypto __fips_hmacs after PAC rewrite (fixes FIPS Kernel POST -2074)..."
+          python3 "$GITHUB_WORKSPACE/device/scripts/seal-fileset-fips-hmacs.py" "$KERNEL_MACHO"
+
+      - name: Apply SDM845/Perseus UFS-console kernel patches and re-seal FIPS (C++ SMMU plan handles UFS_STREAM_MASK)
+        if: steps.kernel.outcome == 'success' && steps.sw_aes_pass2.outcome == 'success'
+        run: |
+          set -euo pipefail
+          WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
+          KERNEL_MACHO="$WORK_DIR/kernel/kernel.macho"
+          test -f "$KERNEL_MACHO"
+          python3 device/scripts/patch-ci-kernel-sdm845.py "$KERNEL_MACHO" "$KERNEL_MACHO"
+          python3 device/scripts/seal-fileset-fips-hmacs.py "$KERNEL_MACHO"
+
+      - name: Verify SW-PAC symbols and strings present in kernel.macho
+        if: steps.kernel.outcome == 'success' && steps.sw_aes_pass2.outcome == 'success'
+        run: |
+          set -euo pipefail
+          WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
+          KERNEL_MACHO="$WORK_DIR/kernel/kernel.macho"
+          test -f "$KERNEL_MACHO"
+          ls -lh "$KERNEL_MACHO"
+          shasum -a 256 "$KERNEL_MACHO" | tee "$RUNNER_TEMP/kernel.macho.sha256"
+          nm "$KERNEL_MACHO" 2>/dev/null | grep -E "pipa_swpac_|perseus_swpac_" | head -40 | tee "$RUNNER_TEMP/swpac-symbols.txt" || true
+          strings "$KERNEL_MACHO" | grep -i "sw-pac\|swpac" | head -30 | tee "$RUNNER_TEMP/swpac-strings.txt" || true
+
+      - name: Export perseus kernel.macho.adt via official devicetree helpers
+        if: steps.kernel.outcome == 'success' && steps.sw_aes_pass2.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/perseus-adt"
+          python3 device/scripts/export-perseus-adt.py \
+            --unixnu "$PWD/unixnu-deps/UniXNU" \
+            --device "$PWD/device" \
+            --out "$PWD/out" \
+            --output "$RUNNER_TEMP/perseus-adt/kernel.macho.adt"
+
+      - name: Build official DarwinBoot FAT payload and UNXNFAT1 v33 boot image
+        if: steps.kernel.outcome == 'success' && steps.sw_aes_pass2.outcome == 'success'
+        id: pack_v33
+        run: |
+          set -euo pipefail
+          UNIXNU_DIR="$PWD/unixnu-deps/UniXNU"
+          python3 device/scripts/pack-perseus-darwinboot.py \
+            --unixnu "$UNIXNU_DIR" \
+            --device "$PWD/device" \
+            --out "$PWD/out" \
+            --os "$OS_FLAG" \
+            --unique-chip-id 00000001 \
+            --darwinboot-efi "$RUNNER_TEMP/darwinboot-loader/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi" \
+            --darwinboot-revision "e27fa7b0708023282b7bc9850e2b913efe96b51c" \
+            --output-dir "$PWD/out/boot-v33"
+          cp "$PWD/out/boot-v33/boot_perseus_v32_darwinboot.img" "$PWD/out/boot-v33/boot_perseus_v33_darwinboot.img"
+          (cd "$PWD/out/boot-v33" && shasum -a 256 boot_perseus_v33_darwinboot.img > SHA256SUMS.txt)
+          ls -lh "$PWD/out/boot-v33"
+          cat "$PWD/out/boot-v33/manifest.json"
+
+      - name: Stage kernel and diagnostics for upload
+        if: always()
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/artifacts-perseus-macos-27.3"
+          mkdir -p "$STAGE/logs"
+          if [ -d "$PWD/out/boot-v33" ]; then
+            cp "$PWD/out/boot-v33/boot_perseus_v33_darwinboot.img" "$STAGE/" 2>/dev/null || true
+            cp "$PWD/out/boot-v33/SHA256SUMS.txt" "$STAGE/" 2>/dev/null || true
+            cp "$PWD/out/boot-v33/manifest.json" "$STAGE/" 2>/dev/null || true
+            cp "$PWD/out/boot-v33/unixnu.toml" "$STAGE/" 2>/dev/null || true
+            cp "$PWD/out/boot-v33/inputs.json" "$STAGE/runtime-inputs.json" 2>/dev/null || true
+            cp "$PWD/out/boot-v33/payload.json" "$STAGE/payload.json" 2>/dev/null || true
+          fi
+          [ -d "$PWD/out" ] && find "$PWD/out" -name "runtime.log" -exec cp {} "$STAGE/logs/runtime.log" \; 2>/dev/null || true
+          [ -d "$PWD/out" ] && find "$PWD/out" -name "device-tree.log" -exec cp {} "$STAGE/logs/device-tree.log" \; 2>/dev/null || true
+          if true; then
+            WORK_DIR="${{ steps.prepare.outputs.work_dir }}"
+            if [ -z "$WORK_DIR" ] || [ ! -d "$WORK_DIR" ]; then
+              WORK_DIR="out/perseus/$OS_PROFILE/${DEFCONFIG%_defconfig}"
+            fi
+            KERNEL_MACHO="$WORK_DIR/kernel/kernel.macho"
+            if [ -f "$KERNEL_MACHO" ]; then
+              cp "$KERNEL_MACHO" "$STAGE/kernel.macho"
+              (cd "$STAGE" && shasum -a 256 kernel.macho > kernel.macho.sha256)
+            fi
+            RAW_K=$(find "$WORK_DIR/tree/build/xnu/ios-obj" -name "mach.development.bcm2837.unstripped.noctf" 2>/dev/null | head -1 || true)
+            if [ -n "$RAW_K" ] && [ -f "$RAW_K" ]; then
+              python3 device/scripts/inspect-chained-imports.py "$RAW_K" > "$STAGE/logs/chained-imports.txt" 2>&1 || true
+              nm -u "$RAW_K" > "$STAGE/logs/undefined-symbols.txt" 2>&1 || true
+            fi
+            if [ -d "$WORK_DIR/logs" ]; then
+              cp -R "$WORK_DIR/logs/." "$STAGE/logs/" || true
+            fi
+            mkdir -p "$STAGE/xnu-logs"
+            cp "$WORK_DIR/xnu-logs/"* "$STAGE/xnu-logs/" 2>/dev/null || true
+          fi
+          for f in "$RUNNER_TEMP"/status-*.json "$RUNNER_TEMP"/swpac-tier1-*.json \
+                   "$RUNNER_TEMP"/kernel.macho.sha256 "$RUNNER_TEMP"/swpac-symbols.txt \
+                   "$RUNNER_TEMP"/swpac-strings.txt "$RUNNER_TEMP"/unixnu-upstream-sha.txt \
+                   "$RUNNER_TEMP"/kernel-${TARGET_ID}.log; do
+            [ -f "$f" ] && cp "$f" "$STAGE/logs/" || true
+          done
+          # also collect per-archive build scripts logs from UniXNU logs directory
+          find unixnu-deps -maxdepth 5 -type d -name logs 2>/dev/null | while read -r d; do
+            cp "$d"/archive-*.log "$STAGE/logs/" 2>/dev/null || true
+          done
+          ls -laR "$STAGE" > "$RUNNER_TEMP/stage-listing.txt"
+          cat "$RUNNER_TEMP/stage-listing.txt"
+
+      - name: Upload perseus macOS SW-PAC kernel artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perseus-macos-27.3-swpac-v33-${{ matrix.runner }}
+          path: ${{ runner.temp }}/artifacts-perseus-macos-27.3
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish boot_perseus_v33_darwinboot.img to v33-boot-image branch
+        if: steps.kernel.outcome == 'success' && steps.sw_aes_pass2.outcome == 'success' && steps.pack_v33.outcome == 'success'
+        run: |
+          set -euo pipefail
+          PUB="$RUNNER_TEMP/v33-publish"
+          mkdir -p "$PUB"
+          cp "$PWD/out/boot-v33/boot_perseus_v33_darwinboot.img" "$PUB/"
+          cp "$PWD/out/boot-v33/manifest.json" "$PUB/"
+          cp "$PWD/out/boot-v33/SHA256SUMS.txt" "$PUB/"
+          cp "$PWD/out/boot-v33/unixnu.toml" "$PUB/"
+          cd "$PUB"
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -q --orphan v33-boot-image
+          git add boot_perseus_v33_darwinboot.img manifest.json SHA256SUMS.txt unixnu.toml
+          git commit -q -m "perseus v33 SoftwareAES boot image from run ${GITHUB_RUN_ID}"
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git push --force -q origin v33-boot-image:v33-boot-image
