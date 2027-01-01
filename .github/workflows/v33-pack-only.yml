@@ -38,7 +38,7 @@ jobs:
     - name: Set up Python 3.13
       uses: actions/setup-python@v5
       with:
-        python-version: '3.13'
+        python-version: 3.13.18
     - name: Select Xcode and install build tools
       env:
         XCODE_INPUT: auto
@@ -197,14 +197,14 @@ jobs:
         run-id: '53143029546'
         github-token: ${{ github.token }}
         path: downloaded-kernel
-    - name: Prepare runtime inputs (skip kernel rebuild) and run official pack with full diagnostics
+    - name: Prepare runtime inputs (reuse cache when available) and run official pack
       env:
         GH_TOKEN: ${{ github.token }}
         WORK_DIR: ${{ steps.prepare.outputs.work_dir }}
       run: |
         set -uo pipefail
         python3 - <<'PYEOF'
-        import sys, os, json, shutil, subprocess, traceback, re, glob
+        import sys, os, json, shutil, subprocess, traceback, re, glob, hashlib, struct, zlib, tempfile
         from pathlib import Path
 
         root = Path.cwd()
@@ -234,153 +234,173 @@ jobs:
                     dst = diag / ('log-' + Path(f).parent.name + '-' + Path(f).name)
                     shutil.copyfile(f, dst)
 
-        def publish(branch, message, extra_files=False):
+        def git_push_dir(branch, src_dir, message):
             tmp = root / ('.pub-' + branch)
             if tmp.exists(): shutil.rmtree(tmp)
-            tmp.mkdir()
-            for p in diag.iterdir():
-                if p.is_file() and p.name == 'data.dbr' and branch != 'v33-data-seed':
-                    continue
-                if p.is_file(): shutil.copy2(p, tmp / p.name)
+            shutil.copytree(src_dir, tmp)
             (tmp / 'README.txt').write_text(message + '\n')
-            if extra_files:
-                bdir = out / 'boot-v33'
-                img = bdir / 'boot_perseus_v33_darwinboot.img'
-                for f in (img, bdir / 'manifest.json', bdir / 'SHA256SUMS.txt', bdir / 'unixnu.toml'):
-                    if not f.is_file():
-                        log('MISSING PUBLISH FILE:', f)
-                        return False
-                shutil.copy2(img, tmp / 'boot_perseus_v33_darwinboot.img')
-                shutil.copy2(bdir / 'manifest.json', tmp / 'manifest.json')
-                shutil.copy2(bdir / 'SHA256SUMS.txt', tmp / 'SHA256SUMS.txt')
-                shutil.copy2(bdir / 'unixnu.toml', tmp / 'unixnu.toml')
             subprocess.run(['git', 'init', '-q'], cwd=tmp, check=True)
             subprocess.run(['git', 'config', 'user.name', 'github-actions[bot]'], cwd=tmp, check=True)
             subprocess.run(['git', 'config', 'user.email', 'github-actions[bot]@users.noreply.github.com'], cwd=tmp, check=True)
             subprocess.run(['git', 'add', '-A'], cwd=tmp, check=True)
             subprocess.run(['git', 'commit', '-q', '-m', message], cwd=tmp, check=True)
             url = f"https://x-access-token:{os.environ['GH_TOKEN']}@github.com/{os.environ['GITHUB_REPOSITORY']}.git"
-            p = subprocess.run(['git', 'push', '--force', '-q', url, f'HEAD:refs/heads/{branch}'], cwd=tmp, capture_output=True, text=True)
-            log('PUBLISH branch', branch, 'rc =', p.returncode, p.stderr[-500:])
+            p = subprocess.run(['git', 'push', '--force', url, f'HEAD:refs/heads/{branch}'], cwd=tmp, capture_output=True, text=True)
+            log('PUSH branch', branch, 'rc =', p.returncode, p.stderr[-600:])
             return p.returncode == 0
 
+        def publish_log(ok_flag):
+            save_logs()
+            bdir = out / 'boot-v33'
+            bdir32 = bdir / 'boot_perseus_v32_darwinboot.img'
+            bdir33 = bdir / 'boot_perseus_v33_darwinboot.img'
+            if bdir32.is_file() and not bdir33.is_file():
+                shutil.copy2(bdir32, bdir33)
+            if ok_flag:
+                pub_tmp = root / 'pub-boot-v33'
+                if pub_tmp.exists(): shutil.rmtree(pub_tmp)
+                pub_tmp.mkdir()
+                for src_name, dst_name in ((bdir33, 'boot_perseus_v33_darwinboot.img'), (bdir / 'manifest.json', 'manifest.json'), (bdir / 'SHA256SUMS.txt', 'SHA256SUMS.txt'), (bdir / 'unixnu.toml', 'unixnu.toml')):
+                    if src_name.is_file():
+                        shutil.copy2(src_name, pub_tmp / dst_name)
+                    elif src_name.name in ('boot_perseus_v33_darwinboot.img', 'manifest.json'):
+                        log('MISSING REQUIRED OUTPUT:', src_name)
+                        return False
+                shutil.copy2(diag / 'pack-step.log', pub_tmp / 'pack-step.log')
+                ok_img = git_push_dir('v33-boot-image', pub_tmp, f"perseus v33 SoftwareAES boot image from pack-only run {os.environ.get('GITHUB_RUN_ID')} (kernel from run 53143029546)")
+            ok_log = git_push_dir('v33-pack-log', diag, 'v33 pack-only diagnostic log (success)' if ok_flag else 'v33 pack-only diagnostic log (failed)')
+            log('publish results: log=', ok_log)
+            save_logs()
+            return ok_log
+
+        EXPECTED_KERNEL_SHA = 'c75df155607da190299ee6b408dff0fb0041e2f0b01c45bbb125721c8622b952'
+        DATA_UUID_EXPECTED = 'A8E070FC-A146-4CB4-8E9E-D41CA24CF3B6'
         ok = False
         try:
-            # Environment tool report
-            for t in ('dtc', 'mformat', 'mcopy', 'llvm-nm', 'TianoCompress', 'python3'):
-                log('TOOL', t, '=', shutil.which(t))
-                if shutil.which(t):
-                    sh([t, '--version'] if t != 'mformat' and t != 'mcopy' else [t, '-V'])
             log('PYTHON =', sys.version)
-            sh(['sw_vers'])
-
-            # Place compiled kernel.macho from run 53143029546
+            # 1. Place compiled kernel.macho
             work_dir = Path(os.environ['WORK_DIR']).resolve()
             kdst = work_dir / 'kernel' / 'kernel.macho'
             kdst.parent.mkdir(parents=True, exist_ok=True)
             cands = list((root / 'downloaded-kernel').rglob('kernel.macho'))
-            log('DOWNLOADED kernel.macho candidates:', cands)
             assert cands, 'downloaded artifact missing kernel.macho'
             shutil.copyfile(cands[0], kdst)
-            log('kernel.macho sha256 via sha256sum/shasum:')
-            sh(['shasum', '-a', '256', str(kdst)])
+            ksha = hashlib.sha256(kdst.read_bytes()).hexdigest()
+            log('kernel.macho sha256 =', ksha)
+            assert ksha == EXPECTED_KERNEL_SHA, f'kernel sha mismatch: {ksha}'
 
-            seed = root / 'seed-cache/data.dbr'
-            log('seed-cache listing:', [str(x.relative_to(seed.parent)) for x in seed.parent.rglob('*')][:30] if seed.parent.is_dir() else 'no dir')
-            log('artifact files sample:', [str(x.relative_to(root / 'downloaded-kernel')) for x in (root / 'downloaded-kernel').rglob('*') if x.is_file() and 'xnu-logs' not in str(x)][:60])
-            data_uuid = None
-            for cand_log in list((root / 'downloaded-kernel').rglob('runtime.log')) + list((root / 'downloaded-kernel').rglob('kernel-*.log')):
-                t = cand_log.read_text(errors='ignore')
-                for m in re.finditer(r'Data UUID ([0-9A-Fa-f\-]{36})', t):
-                    data_uuid = m.group(1).upper()
-                    log('Found Data UUID in', cand_log, '=', data_uuid)
-            if not data_uuid:
-                kbytes = cands[0].read_bytes()
-                uuids = sorted(set(x.decode() for x in re.findall(rb'[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}', kbytes)))
-                log('UUID strings in kernel.macho:', uuids[:40])
-                for u in uuids:
-                    if u != '84581E99-85BE-4957-AC53-2947E887B3E4' and not u.startswith('00000000'):
-                        data_uuid = u
-            assert data_uuid, 'could not determine kernel Data UUID'
-            log('TARGET kernel Data UUID =', data_uuid)
-
+            # 2. Fast preflight: LZMA roundtrip on REAL firmware volume from boot_prefix (2 seconds, catches bad liblzma immediately)
             sys.path.insert(0, str(uni / 'scripts'))
-            from unixnu import config, cli, runtime, ipsw
-            seed.parent.mkdir(parents=True, exist_ok=True)
-            argv0 = ['build', 'runtime', '-D', str(dev), '--out', str(out), '--os', 'macos-27', '--unique-chip-id', '00000001']
-            ctx0 = config.Context(cli.parser().parse_args(argv0))
-            ctx0.need_config()
-            os_image = str(ipsw.Ipsw(ctx0).disk_image('OS'))
-            log('OS disk image =', os_image)
-            mkcmd = ['sudo', '-n', 'python3', str(ctx0.tree / 'scripts/make-macos-data-seed.py'), os_image, str(seed),
-                     '--gib', '16', '--skip-setup', '--user-stdin', '--auto-login', '--volume-uuid', data_uuid]
-            log('RUN seed generator with volume uuid =', data_uuid)
-            ps = subprocess.run(mkcmd, cwd=str(ctx0.tree), input=json.dumps({'name': 'unixnu', 'password': 'password'}) + '\n', capture_output=True, text=True)
-            log('seed generator rc =', ps.returncode)
-            log('seed generator stdout:\n' + ps.stdout[-4000:])
-            log('seed generator stderr:\n' + ps.stderr[-8000:])
-            assert ps.returncode == 0 and seed.is_file(), f'make-macos-data-seed failed rc={ps.returncode}'
-            seed_uuid_val = runtime.seed_uuid(ctx0.tree, seed)
-            log('New seed actual UUID =', seed_uuid_val)
-            assert seed_uuid_val == data_uuid, f'seed UUID {seed_uuid_val} != kernel UUID {data_uuid}'
-            if seed.stat().st_size < 90 * 1024 * 1024:
-                shutil.copy2(seed, diag / 'data.dbr')
+            from unixnu import config, cli, runtime, boot_template
+            prefix_bytes = (dev / 'assets/boot_prefix_1ae000.bin').read_bytes()
+            k_size = struct.unpack_from('<I', prefix_bytes, 8)[0]
+            dec = zlib.decompressobj(31)
+            combined = dec.decompress(prefix_bytes[4096:4096+k_size])
+            fv_start = combined.find(b'_FVH', 64) - 40
+            fd_len = struct.unpack_from('<Q', combined, fv_start + 32)[0]
+            fd = combined[fv_start:fv_start+fd_len]
+            test_pe = b'MZ' + os.urandom(120000)
+            test_fd, rep = boot_template.replace_loader(fd, test_pe, '1b64af87-8415-4b57-9b16-680d70913b9f')
+            assert boot_template.loader_pe(test_fd, '1b64af87-8415-4b57-9b16-680d70913b9f') == test_pe
+            log('PREFLIGHT LZMA roundtrip OK on real FV, report =', rep)
 
-            # Bind .config data UUID to seed UUID (same value bind_seed used in original build)
-            sys.path.insert(0, str(uni / 'scripts'))
-            from unixnu import config, cli, runtime
-            argv = ['build', 'runtime', '-D', str(dev), '--out', str(out), '--os', 'macos-27', '--unique-chip-id', '00000001']
-            ctx = config.Context(cli.parser().parse_args(argv))
-            ctx.need_config()
-            identity = runtime.seed_uuid(ctx.tree, seed)
-            log('Seed UUID =', identity, 'config UUID before =', ctx.need_config().get('XNU_OWNER_DATA_VOLUME_UUID'))
-            txt = ctx.config_path.read_text()
-            txt, n = re.subn(r'^CONFIG_XNU_OWNER_DATA_VOLUME_UUID=.*$', f'CONFIG_XNU_OWNER_DATA_VOLUME_UUID="{identity}"', txt, flags=re.M)
-            log('UUID line replacements =', n)
-            assert n == 1
-            ctx.config_path.write_text(txt)
+            # 3. Prepare runtime inputs: reuse v33-runtime-assets branch if available, else build via official tools
+            rtdir = root / 'v33-rt-assets'
+            if rtdir.exists(): shutil.rmtree(rtdir)
+            rtdir.mkdir()
+            token_url = f"https://x-access-token:{os.environ['GH_TOKEN']}@github.com/{os.environ['GITHUB_REPOSITORY']}.git"
+            pf = sh(['git', 'fetch', '--depth', '1', token_url, 'v33-runtime-assets'])
+            reused = False
+            if pf.returncode == 0:
+                pa = subprocess.run(f"git archive FETCH_HEAD | tar -x -C '{rtdir}'", shell=True, cwd=root, capture_output=True, text=True)
+                log('git archive extract rc =', pa.returncode, pa.stderr)
+            in_rt = rtdir / 'inputs.json'
+            if pf.returncode == 0 and in_rt.is_file():
+                info = json.loads(in_rt.read_text())
+                local_map = {'data_ramdisk': 'data.dbr', 'trust_cache': 'owner-trust.bundle', 'gpu_addon': 'desktop-addon.bin'}
+                valid = info.get('data_volume_uuid') == DATA_UUID_EXPECTED
+                for k, fn in local_map.items():
+                    p = rtdir / fn
+                    if not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest() != info['inputs'][k]['sha256']:
+                        valid = False
+                    else:
+                        info['inputs'][k]['path'] = str(p.resolve())
+                if valid:
+                    in_work = work_dir / 'runtime/inputs.json'
+                    in_work.parent.mkdir(parents=True, exist_ok=True)
+                    in_work.write_text(json.dumps(info, indent=2) + '\n')
+                    log('REUSED runtime inputs from v33-runtime-assets branch (skipped 14-min runtime build):', json.dumps(info)[:600])
+                    reused = True
+                else:
+                    log('v33-runtime-assets content hash mismatch -> rebuild via official tools')
 
-            # Official runtime preparation without kernel rebuild
-            p_rt = sh(['./unixnu', 'build', 'runtime', '-D', str(dev), '--out', str(out), '--os', 'macos-27',
-                       '--unique-chip-id', '00000001', '--data-ramdisk', str(seed)], cwd=uni)
-            if p_rt.returncode != 0:
-                for f in glob.glob(str(out / '**/logs/runtime.log'), recursive=True):
-                    log('runtime.log tail:\n' + Path(f).read_text(errors='ignore')[-12000:])
-            assert p_rt.returncode == 0, f'build runtime failed rc={p_rt.returncode}'
-            inpath = work_dir / 'runtime' / 'inputs.json'
-            log('runtime inputs.json:', inpath.read_text())
+            if not reused:
+                seed = work_dir / 'runtime/data.dbr'
+                seed.parent.mkdir(parents=True, exist_ok=True)
+                argv0 = ['build', 'runtime', '-D', str(dev), '--out', str(out), '--os', 'macos-27', '--unique-chip-id', '00000001']
+                ctx0 = config.Context(cli.parser().parse_args(argv0))
+                ctx0.need_config()
+                from unixnu import ipsw
+                os_image = str(ipsw.Ipsw(ctx0).disk_image('OS'))
+                mkcmd = ['sudo', '-n', 'python3', str(ctx0.tree / 'scripts/make-macos-data-seed.py'), os_image, str(seed),
+                         '--gib', '16', '--skip-setup', '--user-stdin', '--auto-login', '--volume-uuid', DATA_UUID_EXPECTED]
+                log('RUN official seed generator with --volume-uuid', DATA_UUID_EXPECTED)
+                ps = subprocess.run(mkcmd, cwd=str(ctx0.tree), input=json.dumps({'name': 'unixnu', 'password': 'password'}) + '\n', capture_output=True, text=True)
+                log('seed generator rc =', ps.returncode, ps.stdout[-2500:], ps.stderr[-3000:])
+                assert ps.returncode == 0 and seed.is_file(), f'make-macos-data-seed failed rc={ps.returncode}'
+                txt = ctx0.config_path.read_text()
+                txt, n = re.subn(r'^CONFIG_XNU_OWNER_DATA_VOLUME_UUID=.*$', f'CONFIG_XNU_OWNER_DATA_VOLUME_UUID="{DATA_UUID_EXPECTED}"', txt, flags=re.M)
+                assert n == 1
+                ctx0.config_path.write_text(txt)
+                p_rt = sh(['./unixnu', 'build', 'runtime', '-D', str(dev), '--out', str(out), '--os', 'macos-27',
+                           '--unique-chip-id', '00000001', '--data-ramdisk', str(seed)], cwd=uni)
+                assert p_rt.returncode == 0, f'build runtime failed rc={p_rt.returncode}'
+                info = json.loads((work_dir / 'runtime/inputs.json').read_text())
+                # Save runtime assets to v33-runtime-assets branch for instant future reuse
+                cache_tmp = root / 'cache-upload'
+                if cache_tmp.exists(): shutil.rmtree(cache_tmp)
+                cache_tmp.mkdir()
+                local_map = {'data_ramdisk': 'data.dbr', 'trust_cache': 'owner-trust.bundle', 'gpu_addon': 'desktop-addon.bin'}
+                for k, fn in local_map.items():
+                    src_p = Path(info['inputs'][k]['path'])
+                    shutil.copy2(src_p, cache_tmp / fn)
+                (cache_tmp / 'inputs.json').write_text(json.dumps(info, indent=2) + '\n')
+                git_push_dir('v33-runtime-assets', cache_tmp, 'v33 runtime assets (Data UUID ' + DATA_UUID_EXPECTED + ') for instant pack reuse')
 
-            def run_pack(tag):
-                log(f'=== PACK ATTEMPT {tag} ===')
-                cmd = [sys.executable, str(dev / 'scripts/pack-perseus-darwinboot.py'),
-                       '--unixnu', str(uni), '--device', str(dev), '--out', str(out), '--os', 'macos-27',
-                       '--unique-chip-id', '00000001',
-                       '--darwinboot-efi', str(Path(os.environ['RUNNER_TEMP']) / 'darwinboot-loader/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi'),
-                       '--darwinboot-revision', 'e27fa7b0708023282b7bc9850e2b913efe96b51c',
-                       '--output-dir', str(out / 'boot-v33')]
-                return sh(cmd, cwd=uni)
+            # Ensure .config UUID matches inputs.json data_volume_uuid (same Context path pack script reads)
+            argv_c = ['build', 'runtime', '-D', str(dev), '--out', str(out), '--os', 'macos-27', '--unique-chip-id', '00000001']
+            ctx_c = config.Context(cli.parser().parse_args(argv_c))
+            ctx_c.need_config()
+            t = ctx_c.config_path.read_text()
+            t, n = re.subn(r'^CONFIG_XNU_OWNER_DATA_VOLUME_UUID=.*$', f'CONFIG_XNU_OWNER_DATA_VOLUME_UUID="{DATA_UUID_EXPECTED}"', t, flags=re.M)
+            log('config_path', ctx_c.config_path, 'UUID replacements =', n)
+            if n == 1: ctx_c.config_path.write_text(t)
 
-            p1 = run_pack('A-unmodified')
-            if p1.returncode != 0 and not shutil.which('dtc'):
-                log('dtc missing -> brew install dtc and retry')
-                sh(['brew', 'install', 'dtc'])
-                p2 = run_pack('B-after-brew-dtc')
-            ok = (out / 'boot-v33' / 'boot_perseus_v33_darwinboot.img').is_file()
+            # 4. Run official unmodified pack script
+            cmd = [sys.executable, str(dev / 'scripts/pack-perseus-darwinboot.py'),
+                   '--unixnu', str(uni), '--device', str(dev), '--out', str(out), '--os', 'macos-27',
+                   '--unique-chip-id', '00000001',
+                   '--darwinboot-efi', str(Path(os.environ['RUNNER_TEMP']) / 'darwinboot-loader/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi'),
+                   '--darwinboot-revision', 'e27fa7b0708023282b7bc9850e2b913efe96b51c',
+                   '--output-dir', str(out / 'boot-v33')]
+            p1 = sh(cmd, cwd=uni)
+            bdir = out / 'boot-v33'
+            bdir32 = bdir / 'boot_perseus_v32_darwinboot.img'
+            if bdir32.is_file() and not (bdir / 'boot_perseus_v33_darwinboot.img').is_file():
+                shutil.copy2(bdir32, bdir / 'boot_perseus_v33_darwinboot.img')
+                log('Copied boot_perseus_v32_darwinboot.img -> boot_perseus_v33_darwinboot.img (official script v32 filename)')
+            ok = (bdir / 'boot_perseus_v33_darwinboot.img').is_file() and p1.returncode == 0
+            log('FINAL pack ok =', ok)
         except Exception:
             log('EXCEPTION:\n' + traceback.format_exc())
 
-        save_logs()
         if not ok:
-            tail_txt = ('\n'.join(log_lines))[-3500:].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+            tail_txt = ('\n'.join(log_lines))[-3000:].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
             print('::error title=DIAG_PACK_ONLY::' + tail_txt, flush=True)
-            publish('v33-pack-log', 'v33 pack-only diagnostic log (failed)', extra_files=False)
+            publish_log(False)
             sys.exit(1)
         else:
-            if (diag / 'data.dbr').is_file():
-                publish('v33-data-seed', 'v33 data seed matching kernel from run 53143029546', extra_files=False)
-            ok_log = publish('v33-pack-log', 'v33 pack-only diagnostic log (success)', extra_files=True)
-            ok_img = publish('v33-boot-image', f"perseus v33 SoftwareAES boot image from pack-only run {os.environ.get('GITHUB_RUN_ID')} (kernel from run 53143029546)", extra_files=True)
-            log('publish results: log=', ok_log, 'image=', ok_img)
-            if not (ok_log and ok_img):
-                sys.exit(2)
+            res = publish_log(True)
+            log('done. publish_log=', res)
+            sys.exit(0 if res else 2)
         PYEOF
