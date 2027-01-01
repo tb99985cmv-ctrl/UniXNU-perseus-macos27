@@ -242,6 +242,21 @@ jobs:
             exit 41
           fi
           cd unixnu-deps/UniXNU
+          python3 - "$GITHUB_WORKSPACE/device" "$GITHUB_WORKSPACE/out" "$OS_FLAG" "${SEED_ARGS[@]}" <<'PYBIND'
+        import sys
+        from pathlib import Path
+        sys.path.insert(0, str(Path('scripts').resolve()))
+        from unixnu import cli, config, runtime
+        device, out_dir, os_flag = sys.argv[1], sys.argv[2], sys.argv[3]
+        extra = sys.argv[4:]
+        argv = ['build', 'runtime', '-D', device, '--out', out_dir, '--os', os_flag, '--unique-chip-id', '00000001', *extra]
+        parsed = cli.parser().parse_args(argv)
+        ctx = config.Context(parsed)
+        ctx.need_config()
+        seed_path = Path(extra[extra.index('--data-ramdisk') + 1]).resolve()
+        identity = runtime.bind_seed(ctx, seed_path, kernel_build=True)
+        print('Bound .config XNU_OWNER_DATA_VOLUME_UUID to seed:', identity)
+        PYBIND
           ./unixnu build runtime -D "$GITHUB_WORKSPACE/device" --out "$GITHUB_WORKSPACE/out" \
             --os "$OS_FLAG" --unique-chip-id 00000001 "${SEED_ARGS[@]}"
         } > "$RUNNER_TEMP/prep-runtime.log" 2>&1
@@ -329,3 +344,5 @@ jobs:
         ls -la "$REL_DIR/upload" || true
         cat /tmp/rel-logs/git-push.log || true
         exit 0
+      env:
+        GH_TOKEN: ${{ github.token }}
