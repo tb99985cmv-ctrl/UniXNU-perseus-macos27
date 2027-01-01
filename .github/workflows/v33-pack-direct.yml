@@ -203,7 +203,7 @@ jobs:
       run: |
         set -euo pipefail
         MM_PACK="$RUNNER_TEMP/mm-pack-py"
-        "$RUNNER_TEMP/micromamba/bin/micromamba" create -y --override-channels -c conda-forge -p "$MM_PACK" "python=3.13.18" "xz=5.8.2"
+        "$RUNNER_TEMP/micromamba/bin/micromamba" create -y --override-channels -c conda-forge -p "$MM_PACK" "python=3.13.18" "liblzma=5.8.5"
         export PATH="$MM_PACK/bin:$PATH"
         which python
         python -c "import sys; print(sys.version)"
