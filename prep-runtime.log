@@ -1,0 +1,7 @@
+Reusing cached Data seed: /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/seed-cache/data.dbr
+Bound .config XNU_OWNER_DATA_VOLUME_UUID to seed: 4D30405A-82A9-467C-8814-33244E3E1ADD
+== submodules /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/unixnu-deps/UniXNU
+== tree /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/tree
+== ipsw: remote https://updates.cdn-apple.com/2026FallSeed/53df7654-4865-4259-8dae-30177b76f104/UniversalMac_27.3_26C5035r_Restore.ipsw
++ /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/tree/scripts/build-boot-runtime.py --request /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/request.json
+== runtime: Data UUID 4D30405A-82A9-467C-8814-33244E3E1ADD; preserved seed sha256 ae2d93e9946693306f99126b532148ab44b8538de4f6d8d077927532e920fd16

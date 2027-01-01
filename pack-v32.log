@@ -1,0 +1,36 @@
+== payload
+== kernel args: debug=0x14e serial=3 keepsyms=1 wdt=-1 sw-pac=canonical sw-pac-rewrite=1 cs-lazy=1 smp=1 cpus=8 armcpu-self-ipi=1 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 timebase-hz=24000000 timebase-user=1 apfs-boot-shim=1 acm_fastsim=1 native-ufs-root=1 native-ufs-root-noverify=1 native-ufs-probe=0 sheng-data-persist=2 data-reset=1 sheng-disable-watchdogd=1 validation_disables=0x11040 qcom-usb-debug=1 qcom-usb-ctl=1 -v
++ /usr/local/bin/dtc -I dts -O dtb -o /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/device-tree/hardware.dtb -i /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/socs/sdm845/dts /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/dts/perseus.dts
+== payload: /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/payload/payload.img (256 MiB)
+== next: run ./unixnu bootimg to pack this payload into the boot image
+ADT AAPL,phandle aliases added: 1
+Traceback (most recent call last):
+  File "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/unixnu-deps/UniXNU/scripts/unixnu/boot_template.py", line 86, in compressed_volume
+    expanded = decoder.decompress(section[data_at:], max_length=MAX_FV + 1)
+_lzma.LZMAError: Corrupt input data
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/scripts/pack-perseus-darwinboot.py", line 265, in <module>
+    main()
+    ~~~~^^
+  File "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/scripts/pack-perseus-darwinboot.py", line 230, in main
+    image_bytes, loader_report = build_boot_image_with_loader(
+                                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        prefix, unxfat_bytes, darwinboot_efi.read_bytes(), boot_template
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/scripts/pack-perseus-darwinboot.py", line 91, in build_boot_image_with_loader
+    new_fd, replace_report = boot_template.replace_loader(fd, darwinboot_pe, DARWINBOOT_GUID)
+                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/unixnu-deps/UniXNU/scripts/unixnu/boot_template.py", line 179, in replace_loader
+    if loader_pe(result, identifier) != pe:
+       ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/unixnu-deps/UniXNU/scripts/unixnu/boot_template.py", line 102, in loader_pe
+    expanded = compressed_volume(firmware)[4]
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^
+  File "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/unixnu-deps/UniXNU/scripts/unixnu/boot_template.py", line 88, in compressed_volume
+    raise Error(f'invalid compressed firmware volume: {error}') from error
+unixnu.util.Error: invalid compressed firmware volume: Corrupt input data

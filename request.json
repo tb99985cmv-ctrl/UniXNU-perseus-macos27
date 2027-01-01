@@ -1,0 +1,31 @@
+{
+  "tool": "scripts/build-boot-runtime.py",
+  "target": "macos27",
+  "build": "26C5035r",
+  "gpu_addon": null,
+  "boot_shims": true,
+  "airplay_sw_encoder": false,
+  "data_seed_tool": "scripts/make-macos-data-seed.py",
+  "skip_setup": true,
+  "data_gib": 16,
+  "trust_components": [
+    "StaticTrustCache",
+    "Cryptex1,SystemTrustCache",
+    "Cryptex1,AppTrustCache"
+  ],
+  "tree": "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/tree",
+  "device": "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device",
+  "output": "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime",
+  "data_ramdisk": "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/seed-cache/data.dbr",
+  "init_data": false,
+  "gpu_addon_enabled": false,
+  "gpu_backend": null,
+  "page_size": 4096,
+  "apple_auth_compat": false,
+  "trust_cache": null,
+  "trust_modules": [
+    "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/ipsw/26C5035r/141-22233-021.dmg.aea.trustcache",
+    "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/ipsw/26C5035r/141-22145-021.dmg.aea.trustcache",
+    "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/ipsw/26C5035r/141-22106-021.dmg.trustcache"
+  ]
+}

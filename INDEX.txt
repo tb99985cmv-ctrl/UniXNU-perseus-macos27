@@ -1,0 +1,10 @@
+DarwinBoot.efi 48640
+generated.json 422
+input_data_ramdisk_data.dbr 23441584
+input_gpu_addon_desktop-addon.bin 296784
+input_trust_cache_owner-trust.bundle 451460
+inputs.json 826
+kernel.macho.gz 41355031
+pack-v32.log 3176
+prep-runtime.log 1056
+request.json 1371
