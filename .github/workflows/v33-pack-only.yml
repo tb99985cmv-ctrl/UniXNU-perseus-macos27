@@ -38,7 +38,7 @@ jobs:
     - name: Set up Python 3.13
       uses: actions/setup-python@v5
       with:
-        python-version: 3.13.18
+        python-version: '3.13'
     - name: Select Xcode and install build tools
       env:
         XCODE_INPUT: auto
@@ -202,8 +202,14 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         WORK_DIR: ${{ steps.prepare.outputs.work_dir }}
       run: |
+        set -euo pipefail
+        MM_PACK="$RUNNER_TEMP/mm-pack-py"
+        "$RUNNER_TEMP/micromamba/bin/micromamba" create -y --override-channels -c conda-forge -p "$MM_PACK" "python=3.13.18" "xz=5.8.2"
+        export PATH="$MM_PACK/bin:$PATH"
+        which python
+        python -c "import sys; print(sys.version)"
         set -uo pipefail
-        python3 - <<'PYEOF'
+        python - <<'PYEOF'
         import sys, os, json, shutil, subprocess, traceback, re, glob, hashlib, struct, zlib, tempfile
         from pathlib import Path
 
@@ -278,6 +284,13 @@ jobs:
         ok = False
         try:
             log('PYTHON =', sys.version)
+            import ctypes, ctypes.util, lzma as _lzma
+            _lp = ctypes.util.find_library('lzma')
+            _lib = ctypes.CDLL(_lp) if _lp else None
+            if _lib:
+                _lib.lzma_version_number.restype = ctypes.c_uint32
+                log('liblzma path =', _lp, 'version_number =', _lib.lzma_version_number())
+            log('_lzma module =', _lzma.__file__)
             # 1. Place compiled kernel.macho
             work_dir = Path(os.environ['WORK_DIR']).resolve()
             kdst = work_dir / 'kernel' / 'kernel.macho'
