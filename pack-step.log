@@ -1,0 +1,151 @@
+TOOL dtc = /usr/local/bin/dtc
+RUN: dtc --version
+RC = 0
+--- STDOUT ---
+Version: DTC 1.8.1
+
+TOOL mformat = /usr/local/bin/mformat
+RUN: mformat -V
+RC = 0
+--- STDOUT ---
+mformat (GNU mtools) 4.0.50
+configured with the following options: disable-xdf disable-vold disable-new-vold disable-debug enable-raw-term 
+
+TOOL mcopy = /usr/local/bin/mcopy
+RUN: mcopy -V
+RC = 0
+--- STDOUT ---
+mcopy (GNU mtools) 4.0.50
+configured with the following options: disable-xdf disable-vold disable-new-vold disable-debug enable-raw-term 
+
+TOOL llvm-nm = None
+TOOL TianoCompress = /Users/runner/work/_temp/mu_basecore/BaseTools/Source/C/bin/TianoCompress
+RUN: TianoCompress --version
+RC = 0
+--- STDOUT ---
+TianoCompress Version 0.1 Developer Build based on Revision: Unknown 
+
+TOOL python3 = /Users/runner/hostedtoolcache/Python/3.13.17/x64/bin/python3
+RUN: python3 --version
+RC = 0
+--- STDOUT ---
+Python 3.13.17
+
+PYTHON = 3.13.17 (v3.13.17:64e080d3815, Oct 21 2026, 07:24:09) [Clang 21.0.0 (clang-2100.1.1.101)]
+RUN: sw_vers
+RC = 0
+--- STDOUT ---
+ProductName:		macOS
+ProductVersion:		26.7.3
+BuildVersion:		25G342
+
+DOWNLOADED kernel.macho candidates: [PosixPath('/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/downloaded-kernel/kernel.macho')]
+kernel.macho sha256 via sha256sum/shasum:
+RUN: shasum -a 256 /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/kernel/kernel.macho
+RC = 0
+--- STDOUT ---
+c75df155607da190299ee6b408dff0fb0041e2f0b01c45bbb125721c8622b952  /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/kernel/kernel.macho
+
+seed-cache listing: no dir
+artifact files sample: ['kernel.macho.sha256', 'kernel.macho', 'logs/status-perseus-macos-27.3.json', 'logs/swpac-symbols.txt', 'logs/archive-08-build-verified-root-key.log', 'logs/kernel-perseus-macos-27.3.log', 'logs/unixnu-upstream-sha.txt', 'logs/kernel.log', 'logs/undefined-symbols.txt', 'logs/archive-07-build-perseus-ufs.log', 'logs/prelink.log', 'logs/archive-09-build-perseus-swpac.log', 'logs/runtime-seed.log', 'logs/kernel.macho.sha256', 'logs/storage-headers.log', 'logs/swpac-tier1-perseus-macos-27.3.json', 'logs/chained-imports.txt', 'logs/archive-01-build-corecrypto-14.log', 'logs/component-ArmDTPlatform.log', 'logs/device-tree.log', 'logs/archive-06-build-link-stubs.log', 'logs/runtime.log', 'logs/archive-04-build-pipa-armcpu.log', 'logs/swpac-strings.txt', 'logs/archive-11-build-perseus-software-aes.log', 'logs/archive-02-build-corecrypto-14.log', 'logs/archive-10-build-perseus-usbdebug.log', 'logs/archive-05-build-libpthread-kernel.log']
+Found Data UUID in /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/downloaded-kernel/logs/kernel-perseus-macos-27.3.log = A8E070FC-A146-4CB4-8E9E-D41CA24CF3B6
+TARGET kernel Data UUID = A8E070FC-A146-4CB4-8E9E-D41CA24CF3B6
+OS disk image = /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/ipsw/26C5035r/141-22233-021.dmg
+RUN seed generator with volume uuid = A8E070FC-A146-4CB4-8E9E-D41CA24CF3B6
+seed generator rc = 0
+seed generator stdout:
+created: /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/seed-cache/new-macos-data-kugz0s2k/scratch.cdr
+created: /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/seed-cache/new-macos-data-kugz0s2k/seed.cdr
+"disk24" ejected.
+"disk22" ejected.
+Waiting for APFS container - physical store disk22 - UUID d775246c-4325-4233-97c7-f9282517ec41
+APFS container ready - disk23 - physical store disk22
+Growing APFS container - disk23 - target 16 GiB
+{
+  "base": "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/seed-cache/new-macos-data-kugz0s2k/base.dbr",
+  "gib": 16,
+  "container_bytes": 17179869184,
+  "bytes": 17179869184,
+  "sha256": "f59f38318af49aa882b5960454e7efa68424a6df1e35ce2552f06381d326011e",
+  "encoded_bytes": 22102144,
+  "encoded_sha256": "040a11c136b5f80798f207b7721e54abb24a98fde008d2958e740e103d806186",
+  "packed": true
+}
+{"output": "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/seed-cache/data.dbr", "first_install": true, "preserve_for_future_builds": true}
+
+seed generator stderr:
+575 template files copied, 6228 linked to /System/Library/Templates/Data, 4 directories linked
+
+New seed actual UUID = A8E070FC-A146-4CB4-8E9E-D41CA24CF3B6
+Seed UUID = A8E070FC-A146-4CB4-8E9E-D41CA24CF3B6 config UUID before = E730F698-2695-498F-955A-1AE2B6AEE7ED
+UUID line replacements = 1
+RUN: ./unixnu build runtime -D /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device --out /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out --os macos-27 --unique-chip-id 00000001 --data-ramdisk /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/seed-cache/data.dbr
+RC = 0
+--- STDOUT ---
+== submodules /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/unixnu-deps/UniXNU
+== tree /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/tree
+== ipsw: remote https://updates.cdn-apple.com/2026FallSeed/53df7654-4865-4259-8dae-30177b76f104/UniversalMac_27.3_26C5035r_Restore.ipsw
++ /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/tree/scripts/build-boot-runtime.py --request /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/request.json
+== runtime: Data UUID A8E070FC-A146-4CB4-8E9E-D41CA24CF3B6; preserved seed sha256 040a11c136b5f80798f207b7721e54abb24a98fde008d2958e740e103d806186
+
+runtime inputs.json: {
+  "inputs": {
+    "data_ramdisk": {
+      "path": "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/seed-cache/data.dbr",
+      "sha256": "040a11c136b5f80798f207b7721e54abb24a98fde008d2958e740e103d806186"
+    },
+    "trust_cache": {
+      "path": "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/owner-trust.bundle",
+      "sha256": "7dcc1e7b2f6b5ff09d88c8e7f036c9662569d966b1fcf08edd07704b8e47d911"
+    },
+    "gpu_addon": {
+      "path": "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/desktop-addon.bin",
+      "sha256": "d8c6508f782c7c3f110b7bb6c1961b9e563a8d1df904480219139b87bcf3c0e9"
+    }
+  },
+  "data_volume_uuid": "A8E070FC-A146-4CB4-8E9E-D41CA24CF3B6"
+}
+
+=== PACK ATTEMPT A-unmodified ===
+RUN: /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/scripts/pack-perseus-darwinboot.py --unixnu /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/unixnu-deps/UniXNU --device /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device --out /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out --os macos-27 --unique-chip-id 00000001 --darwinboot-efi /Users/runner/work/_temp/darwinboot-loader/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi --darwinboot-revision e27fa7b0708023282b7bc9850e2b913efe96b51c --output-dir /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/boot-v33
+RC = 1
+--- STDOUT ---
+== payload
+== kernel args: debug=0x14e serial=3 keepsyms=1 wdt=-1 sw-pac=canonical sw-pac-rewrite=1 cs-lazy=1 smp=1 cpus=8 armcpu-self-ipi=1 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 timebase-hz=19200000 timebase-user=1 apfs-boot-shim=1 acm_fastsim=1 native-ufs-root=1 native-ufs-root-noverify=1 native-ufs-probe=0 sheng-data-persist=2 data-reset=1 validation_disables=0x11040 qcom-usb-debug=1 qcom-usb-ctl=1 -v
++ /usr/local/bin/dtc -I dts -O dtb -o /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/device-tree/hardware.dtb -i /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/socs/sdm845/dts /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/dts/perseus.dts
+== payload: /Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/payload/payload.img (256 MiB)
+== next: run ./unixnu bootimg to pack this payload into the boot image
+ADT AAPL,phandle aliases added: 1
+
+--- STDERR ---
+Traceback (most recent call last):
+  File "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/unixnu-deps/UniXNU/scripts/unixnu/boot_template.py", line 86, in compressed_volume
+    expanded = decoder.decompress(section[data_at:], max_length=MAX_FV + 1)
+_lzma.LZMAError: Corrupt input data
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/scripts/pack-perseus-darwinboot.py", line 265, in <module>
+    main()
+    ~~~~^^
+  File "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/scripts/pack-perseus-darwinboot.py", line 230, in main
+    image_bytes, loader_report = build_boot_image_with_loader(
+                                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        prefix, unxfat_bytes, darwinboot_efi.read_bytes(), boot_template
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/scripts/pack-perseus-darwinboot.py", line 91, in build_boot_image_with_loader
+    new_fd, replace_report = boot_template.replace_loader(fd, darwinboot_pe, DARWINBOOT_GUID)
+                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/unixnu-deps/UniXNU/scripts/unixnu/boot_template.py", line 179, in replace_loader
+    if loader_pe(result, identifier) != pe:
+       ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/unixnu-deps/UniXNU/scripts/unixnu/boot_template.py", line 102, in loader_pe
+    expanded = compressed_volume(firmware)[4]
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^
+  File "/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/unixnu-deps/UniXNU/scripts/unixnu/boot_template.py", line 88, in compressed_volume
+    raise Error(f'invalid compressed firmware volume: {error}') from error
+unixnu.util.Error: invalid compressed firmware volume: Corrupt input data
+

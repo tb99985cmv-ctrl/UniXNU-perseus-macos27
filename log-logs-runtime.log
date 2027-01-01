@@ -1,0 +1,18 @@
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/boot-shims/bootshim/apfs_boot_util: replacing existing signature
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/boot-shims.bin: 1 files
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/absent/bin/unixnu-absentd: replacing existing signature
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/absent-addon.bin: 2 files
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/music-bridge/lib/libunixnu_music_bridge.dylib: replacing existing signature
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/music-addon.bin: 4 files
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/ids-compat/lib/libunixnu_ids_compat.dylib: replacing existing signature
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/ids-compat-addon.bin: 5 files
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/airdrop-compat/lib/libunixnu_airdrop_compat.dylib: replacing existing signature
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/airdrop-compat-addon.bin: 6 files
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/corefp-helper/bin/unixnu-corefp-helper: replacing existing signature
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/corefp-helper-addon.bin: 8 files
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/power-bridge/bin/unixnu-power-bridge: replacing existing signature
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/power-bridge-addon.bin: 10 files
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/template-addon.bin: 11 files
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/desktop-addon.bin: 17 files
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/apple-trust.bundle 451264 bytes [18568, 144, 87]
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/out/perseus/macos-27.3-26C5035r/perseus_macos/runtime/prepare-rq93yd0u/owner-trust.bundle: 3 -> 4 modules, last has 7 hashes

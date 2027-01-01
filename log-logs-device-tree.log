@@ -1,0 +1,4 @@
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/dts/perseus.dts:92.8-140.4: Warning (unit_address_vs_reg): /soc@0: node has a unit name, but no reg or ranges property
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/dts/perseus.dts:116.7-119.5: Warning (simple_bus_reg): /soc@0/wdt: missing or empty reg/ranges property
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/dts/perseus.dts:133.9-139.5: Warning (simple_bus_reg): /soc@0/disp0: missing or empty reg/ranges property
+/Users/runner/work/UniXNU-perseus-macos27/UniXNU-perseus-macos27/device/dts/perseus.dts:98.39-107.5: Warning (unique_unit_address): /soc@0/interrupt-controller@17a00000: duplicate unit-address (also used in node /soc@0/gic@17a00000)
