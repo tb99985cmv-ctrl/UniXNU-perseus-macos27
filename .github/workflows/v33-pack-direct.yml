@@ -5,6 +5,7 @@ name: v33-pack-direct
     - perseus-v33-pack-diag
     paths:
     - .github/workflows/v33-pack-direct.yml
+    - .github/scripts/v33_step10.py
   workflow_dispatch: {}
 permissions:
   contents: write

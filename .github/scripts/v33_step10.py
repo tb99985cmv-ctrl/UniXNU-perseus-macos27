@@ -78,12 +78,13 @@ status = {'pack_ok': False, 'published': {}}
 
 try:
     log('PYTHON =', sys.version, sys.executable)
-    import ctypes, lzma as _lzma
-    log('_lzma module =', _lzma.__file__)
-    _lib = ctypes.CDLL(_lzma.__file__)
+    import ctypes, lzma, _lzma as _lzma_ext
+    log('lzma wrapper =', lzma.__file__, 'C ext =', _lzma_ext.__file__)
+    _lib = ctypes.CDLL(_lzma_ext.__file__)
     _lib.lzma_version_number.restype = ctypes.c_uint32
     lv = _lib.lzma_version_number()
     log('linked liblzma version_number =', lv)
+    assert lzma.decompress(lzma.compress(b'v33-lzma-probe')) == b'v33-lzma-probe', 'basic lzma roundtrip failed'
     assert sys.version_info[:3] == (3, 13, 18), f'unexpected python {sys.version}'
 
     work_dir = Path(os.environ['WORK_DIR']).resolve()
