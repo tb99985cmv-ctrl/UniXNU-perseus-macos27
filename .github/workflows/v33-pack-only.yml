@@ -22,7 +22,7 @@ defaults:
 jobs:
   pack:
     runs-on: macos-26-intel
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       TARGET_ID: perseus-macos-27.3
       OS_FLAG: macos-27
@@ -79,7 +79,7 @@ jobs:
         # Install prebuilt osx-64 binaries from conda-forge via micromamba (no source compilation).
         MM_DIR="$RUNNER_TEMP/micromamba"
         mkdir -p "$MM_DIR"
-        curl -fL --retry 3 --max-time 120 -o "$MM_DIR/mm.tar.bz2" "https://micro.mamba.pm/api/micromamba/osx-64/latest"
+        curl -fL --max-time 120 --speed-limit 10240 --speed-time 20 --retry 3 -o "$MM_DIR/mm.tar.bz2" "https://micro.mamba.pm/api/micromamba/osx-64/latest"
         tar -xjf "$MM_DIR/mm.tar.bz2" -C "$MM_DIR"
         MM_PREFIX="$RUNNER_TEMP/mm-llvm"
         "$MM_DIR/bin/micromamba" create -y --override-channels -c conda-forge -p "$MM_PREFIX" \
@@ -89,7 +89,7 @@ jobs:
         echo "MM_PREFIX=$MM_PREFIX" >> "$GITHUB_ENV"
         # Use prebuilt conda-forge llvm-objcopy 20 (osx-64) with bundled dylibs from our own Release (avoids slow source-only Homebrew llvm on Intel).
         mkdir -p "$RUNNER_TEMP/llvm-oc"
-        curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/llvm-oc.tar.gz" \
+        curl -fL --max-time 180 --speed-limit 10240 --speed-time 20 --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/llvm-oc.tar.gz" \
           https://github.com/tb99985cmv-ctrl/UniXNU-perseus-macos27/releases/download/toolchain-prebuilt-v1/llvm-objcopy-osx64.tar.gz
         tar -xzf "$RUNNER_TEMP/llvm-oc.tar.gz" -C "$RUNNER_TEMP/llvm-oc"
         xattr -cr "$RUNNER_TEMP/llvm-oc" || true
