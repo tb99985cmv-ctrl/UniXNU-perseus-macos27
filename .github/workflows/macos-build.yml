@@ -203,6 +203,8 @@ jobs:
             --allow-arm64 --verify --stats --json | tee "$RUNNER_TEMP/swpac-tier1-${TARGET_ID}.json"
           cp "$OUT_MACHO" "$KERNEL_MACHO"
           echo "Tier 1 rewrite applied cleanly to $KERNEL_MACHO."
+          echo "Re-sealing com.apple.kec.corecrypto __fips_hmacs after PAC rewrite (fixes FIPS Kernel POST -2074)..."
+          python3 "$GITHUB_WORKSPACE/scripts/seal-fileset-fips-hmacs.py" "$KERNEL_MACHO"
 
       - name: Verify SW-PAC symbols and strings present in kernel.macho
         if: steps.kernel.outcome == 'success'
