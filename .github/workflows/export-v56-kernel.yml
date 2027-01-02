@@ -22,13 +22,15 @@ jobs:
       - name: Locate kernel and upload to release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: tb99985cmv-ctrl/UniXNU-perseus-macos27
         run: |
-          set -euo pipefail
-          KM=$(find . -name kernel.macho | head -n 1)
-          test -n "$KM"
-          ls -la "$KM"
-          sha256sum "$KM" | tee kernel-v56.sha256.txt
+          set -euxo pipefail
+          KM=$(find "$GITHUB_WORKSPACE" -name kernel.macho | head -n 1)
+          echo "KM=$KM" | tee -a "$GITHUB_STEP_SUMMARY"
+          ls -la "$KM" | tee -a "$GITHUB_STEP_SUMMARY"
+          sha256sum "$KM" | tee kernel-v56.sha256.txt | tee -a "$GITHUB_STEP_SUMMARY"
           gzip -9 -c "$KM" > kernel-v56.macho.gz
-          gh release create kernel-v56-main --prerelease --title "v56 kernel main rebase" --notes "AKS lockfix rebased on main fd188a5, QUD v9, aks-sls=3" || true
-          gh release upload kernel-v56-main kernel-v56.macho.gz kernel-v56.sha256.txt --clobber
-          gh release view kernel-v56-main --json assets,url
+          ls -la kernel-v56.macho.gz | tee -a "$GITHUB_STEP_SUMMARY"
+          gh release create kernel-v56-main --repo "$GH_REPO" --prerelease --title "v56 kernel main rebase" --notes "AKS lockfix rebased on main fd188a5, QUD v9, aks-sls=3" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          gh release upload kernel-v56-main kernel-v56.macho.gz kernel-v56.sha256.txt --repo "$GH_REPO" --clobber 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          gh release view kernel-v56-main --repo "$GH_REPO" --json assets,url | tee -a "$GITHUB_STEP_SUMMARY"
