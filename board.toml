@@ -16,7 +16,7 @@ unixnu = "../unixnu-deps/UniXNU"
 "macos-27.3-26C5035r" = "perseus_macos_defconfig"
 
 [components]
-include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "VerifiedRoot", "RamBlock"]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "VerifiedRoot", "RamBlock", "SoftwareAES", "AppleKeyStoreState"]
 
 [device_tree]
 source = "device:dts/perseus.dts"
