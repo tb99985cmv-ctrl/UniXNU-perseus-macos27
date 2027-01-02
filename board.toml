@@ -16,7 +16,7 @@ unixnu = "../unixnu-deps/UniXNU"
 "macos-27.3-26C5035r" = "perseus_macos_defconfig"
 
 [components]
-include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "VerifiedRoot", "RamBlock"]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "VerifiedRoot", "RamBlock", "AppleKeyStoreState"]
 
 [device_tree]
 source = "device:dts/perseus.dts"
@@ -43,8 +43,9 @@ archives = [
   "build-verified-root-key.py",
   "build-perseus-swpac.py",
   "build-perseus-usbdebug.py",
+  "device:scripts/build-keystore-probe.py",
 ]
-embedded_components = { ArmCpu = "build-pipa-armcpu.py", RamBlock = "build-perseus-ufs.py" }
+embedded_components = { ArmCpu = "build-pipa-armcpu.py", RamBlock = "build-perseus-ufs.py", AppleKeyStoreState = "device:scripts/build-keystore-probe.py" }
 
 [kernel.prelink]
 tool = "kits/XnuPrelink/emit_prelink.py"
@@ -73,6 +74,8 @@ kernel_args = [
   "kt_fixed_zones=120",
   "-no_slto_panic",
   "use_contiguous_hint=0",
+  "aks=1",
+  "offline-key-events=1",
 ]
 
 # macOS 27.3 ADT / DarwinBoot memory-window parameters (derived from upstream perseus board.toml and pipa macOS 27.3 os_overrides).
