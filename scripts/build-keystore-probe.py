@@ -7,6 +7,7 @@ preModLoad and postModLoad), plus that probe. patches/xnu/dizi-keystore-probe.pa
 launchd; it does nothing without aks=1 and offline-key-events=1. Run as a [kernel] archives step (cwd = the UniXNU tree).
 """
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -24,6 +25,33 @@ if PROBE is None:
 
 record = json.loads((ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json')
                     .read_text().strip().rstrip(','))
+
+
+def aks_weak_import_defaults(source):
+    """Official weak_defaults pattern from UniXNU scripts/build-sheng-source-storage.py:
+    hidden-visibility weak defaults keep weak_import refs off the kernel's chained-import table."""
+    out_lines = ['#include <stdint.h>', 'extern "C" {']
+    count = 0
+    for line in source.read_text().splitlines():
+        line = line.strip()
+        if not (line.startswith('extern ') and line.endswith('__attribute__((weak_import));')):
+            continue
+        decl = line[len('extern '):-len('__attribute__((weak_import));')].replace('__attribute__((weak_import))', '').strip()
+        call = re.match(r'^(.*?[\s*])([A-Za-z_]\w*)\s*\((.*)\)$', decl)
+        if not call or '(*' in decl.split(call.group(2))[0]:
+            raise SystemExit(f'Unhandled weak_import declaration: {decl}')
+        ret = call.group(1).strip()
+        if ret.startswith('"C" '):
+            ret = ret[4:].strip()
+        body = ('' if ret == 'void' else ' return -1;' if ret == 'int' else
+                ' return "";' if ret.replace(' ', '') in ('constchar*', 'char*') else ' return 0;')
+        clean_decl = decl.replace('"C" ', '', 1)
+        out_lines.append(f'__attribute__((weak, visibility("hidden"))) {clean_decl} {{{body} }}')
+        count += 1
+    out_lines.append('}')
+    if count == 0:
+        raise SystemExit('No weak_import declarations found in AppleKeyStoreState source')
+    return '\n'.join(out_lines) + '\n'
 
 
 def compile_cxx(source, obj):
@@ -63,7 +91,13 @@ assert objcopy, 'llvm-objcopy not found on PATH or MM_PREFIX/bin'
 subprocess.run([objcopy, '--remove-section=__DATA,__mod_init_func',
                 '--globalize-symbol=__GLOBAL__sub_I_NativeKeyStoreEvents.cpp', events, late], check=True)
 probe = compile_cxx(PROBE, OUT / 'KeyStoreProbe.o')
+aks_source = ROOT / 'drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp'
+if not aks_source.is_file():
+    raise SystemExit(f'AppleKeyStoreState source not found: {aks_source}')
+weak_src = OUT / 'WeakImportDefaults.cpp'
+weak_src.write_text(aks_weak_import_defaults(aks_source))
+weak_obj = compile_cxx(weak_src, OUT / 'WeakImportDefaults.o')
 archive = OUT / 'libKeyStoreProbe.a'
 archive.unlink(missing_ok=True)
-subprocess.run(['xcrun', 'ar', 'rcs', archive, late, probe], check=True)
+subprocess.run(['xcrun', 'ar', 'rcs', archive, late, probe, weak_obj], check=True)
 print(archive)
