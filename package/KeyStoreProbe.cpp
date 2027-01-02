@@ -93,7 +93,14 @@ void native_aks_opened(void) {
     native_aks_opens = native_aks_opens + 1;
     aks_publish();
 }
-void native_aks_call(uint32_t selector, int32_t result) {
+// Upstream AppleKeyStoreState declares these three hooks as weak_import; XNU static kernel linking
+// uses -undefined error, so provide __attribute__((weak)) defaults following upstream's own hook
+// convention. Returning -1 falls through to upstream's platform default (identical to weak_import NULL).
+__attribute__((weak)) int native_aks_per_user_not_found(void) { return -1; }
+__attribute__((weak)) int native_aks_soft_screen_lock(void) { return -1; }
+__attribute__((weak)) void native_aks_call_detail(uint32_t selector, uint32_t scalar_in_count, uint64_t scalar_in0, int32_t result) {
+    (void)selector; (void)scalar_in_count; (void)scalar_in0; (void)result;
+}void native_aks_call(uint32_t selector, int32_t result) {
     native_aks_calls = native_aks_calls + 1;
     if (selector < 96) { aks_count[selector] = aks_count[selector] + 1; aks_rc[selector] = result; }
     aks_publish();
