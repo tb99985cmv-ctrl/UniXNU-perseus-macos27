@@ -16,7 +16,7 @@ unixnu = "../unixnu-deps/UniXNU"
 "macos-27.3-26C5035r" = "perseus_macos_defconfig"
 
 [components]
-include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "VerifiedRoot", "RamBlock"]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "VerifiedRoot", "RamBlock", "AppleKeyStoreState"]
 
 [device_tree]
 source = "device:dts/perseus.dts"
@@ -43,8 +43,9 @@ archives = [
   "build-verified-root-key.py",
   "build-perseus-swpac.py",
   "build-perseus-usbdebug.py",
+  "device:scripts/build-keystore-probe.py",
 ]
-embedded_components = { ArmCpu = "build-pipa-armcpu.py", RamBlock = "build-perseus-ufs.py" }
+embedded_components = { ArmCpu = "build-pipa-armcpu.py", RamBlock = "build-perseus-ufs.py", AppleKeyStoreState = "device:scripts/build-keystore-probe.py" }
 
 [kernel.prelink]
 tool = "kits/XnuPrelink/emit_prelink.py"
@@ -63,6 +64,9 @@ kernel_args = [
   "smp=1",
   "cpus=8",
   "timebase-hz=19200000",
+  "aks=1",
+  "offline-key-events=1",
+  "aks-sls=3",
   "timebase-user=1",
   "apfs-boot-shim=1",
   "acm_fastsim=1",
