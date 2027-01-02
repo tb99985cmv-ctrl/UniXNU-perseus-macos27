@@ -43,6 +43,8 @@ archives = [
   "build-verified-root-key.py",
   "build-perseus-swpac.py",
   "build-perseus-usbdebug.py",
+  "component:SoftwareAES",
+  "component:AppleKeyStoreState",
 ]
 embedded_components = { ArmCpu = "build-pipa-armcpu.py", RamBlock = "build-perseus-ufs.py" }
 
@@ -73,6 +75,9 @@ kernel_args = [
   "kt_fixed_zones=120",
   "-no_slto_panic",
   "use_contiguous_hint=0",
+  "aks=1",
+  "aks-sls=3",
+  "offline-key-events=1",
 ]
 
 # macOS 27.3 ADT / DarwinBoot memory-window parameters (derived from upstream perseus board.toml and pipa macOS 27.3 os_overrides).
