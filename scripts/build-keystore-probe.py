@@ -44,10 +44,10 @@ def compile_cxx(source, obj):
         elif not value.startswith('-W') and value not in ('-MD', '-MP'):
             command.append(value)
         i += 1
-    command += ['-mgeneral-regs-only', '-Wno-everything', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+    command += ['-mgeneral-regs-only', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                 '-Wno-unnecessary-virtual-specifier', '-Wno-c99-designator', '-Wno-reorder-init-list',
                 '-Wno-deprecated-enum-enum-conversion', '-Wno-missing-designated-field-initializers',
-                '-I', str(record['directory']), '-I', str(ROOT / '.cache/xnu-work/osfmk'), '-I', str(OUT), *suppressions]
+                '-I', str(record['directory']), '-I', str(ROOT / '.cache/xnu-work/osfmk'), '-I', str(OUT), *suppressions, '-Wno-everything']
     result = subprocess.run(command, cwd=record['directory'], capture_output=True, text=True)
     (OUT / (obj.stem + '.log')).write_text(result.stdout + result.stderr)
     if result.returncode:
