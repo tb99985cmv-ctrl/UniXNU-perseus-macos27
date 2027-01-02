@@ -17,7 +17,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: perseus-macos-27.3-swpac-macos-26-intel
-          run-id: 53304819094
+          run-id: 53309149920
           github-token: ${{ github.token }}
       - name: Locate kernel and upload to release
         env:
@@ -26,11 +26,8 @@ jobs:
         run: |
           set -euxo pipefail
           KM=$(find "$GITHUB_WORKSPACE" -name kernel.macho | head -n 1)
-          echo "KM=$KM" | tee -a "$GITHUB_STEP_SUMMARY"
-          ls -la "$KM" | tee -a "$GITHUB_STEP_SUMMARY"
-          sha256sum "$KM" | tee kernel-v56.sha256.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          test -n "$KM"
+          sha256sum "$KM" | tee kernel-v56.sha256.txt
           gzip -9 -c "$KM" > kernel-v56.macho.gz
-          ls -la kernel-v56.macho.gz | tee -a "$GITHUB_STEP_SUMMARY"
-          gh release create kernel-v56-main --repo "$GH_REPO" --prerelease --title "v56 kernel main rebase" --notes "AKS lockfix rebased on main fd188a5, QUD v9, aks-sls=3" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
-          gh release upload kernel-v56-main kernel-v56.macho.gz kernel-v56.sha256.txt --repo "$GH_REPO" --clobber 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
-          gh release view kernel-v56-main --repo "$GH_REPO" --json assets,url | tee -a "$GITHUB_STEP_SUMMARY"
+          gh release create kernel-v56-t1 --repo "$GH_REPO" --prerelease --title "v56 tier1 kernel main rebase" --notes "AKS lockfix rebased on main fd188a5, tier1=true SMMU/udot FIPS sealed, aks-sls=3" || true
+          gh release upload kernel-v56-t1 kernel-v56.macho.gz kernel-v56.sha256.txt --repo "$GH_REPO" --clobber
