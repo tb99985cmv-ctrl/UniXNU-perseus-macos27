@@ -1,0 +1,34 @@
+name: Export v56 kernel to release
+on:
+  push:
+    branches:
+      - perseus-aks-main-v56
+    paths:
+      - '.github/workflows/export-v56-kernel.yml'
+permissions:
+  actions: read
+  contents: write
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download kernel artifact from build run
+        uses: actions/download-artifact@v4
+        with:
+          name: perseus-macos-27.3-swpac-macos-26-intel
+          run-id: 53304819094
+          github-token: ${{ github.token }}
+      - name: Locate kernel and upload to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          KM=$(find . -name kernel.macho | head -n 1)
+          test -n "$KM"
+          ls -la "$KM"
+          sha256sum "$KM" | tee kernel-v56.sha256.txt
+          gzip -9 -c "$KM" > kernel-v56.macho.gz
+          gh release create kernel-v56-main --prerelease --title "v56 kernel main rebase" --notes "AKS lockfix rebased on main fd188a5, QUD v9, aks-sls=3" || true
+          gh release upload kernel-v56-main kernel-v56.macho.gz kernel-v56.sha256.txt --clobber
+          gh release view kernel-v56-main --json assets,url
