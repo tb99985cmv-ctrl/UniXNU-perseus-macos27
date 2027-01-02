@@ -3,3 +3,9 @@
 name = "sdm845"
 kind = "soc"
 local = "socs/sdm845"
+
+[[source]]
+kind = "driver"
+name = "AppleKeyStoreState"
+git = "https://github.com/UniXNU/AppleKeyStoreState.git"
+commit = "25b0619fcd700be9e3d0289c7a6b7404a6f69df5"
