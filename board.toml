@@ -76,6 +76,7 @@ kernel_args = [
   "use_contiguous_hint=0",
   "aks=1",
   "offline-key-events=1",
+  "aks-sls=3",
 ]
 
 # macOS 27.3 ADT / DarwinBoot memory-window parameters (derived from upstream perseus board.toml and pipa macOS 27.3 os_overrides).

@@ -90,6 +90,7 @@ objcopy = shutil.which('llvm-objcopy') or (str(Path(os.environ['MM_PREFIX'])/'bi
 assert objcopy, 'llvm-objcopy not found on PATH or MM_PREFIX/bin'
 subprocess.run([objcopy, '--remove-section=__DATA,__mod_init_func',
                 '--globalize-symbol=__GLOBAL__sub_I_NativeKeyStoreEvents.cpp', events, late], check=True)
+shutil.copyfile(Path(PROBE).parent / 'BoardClasses.h', OUT / 'BoardClasses.h')
 probe = compile_cxx(PROBE, OUT / 'KeyStoreProbe.o')
 aks_source = ROOT / 'drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp'
 if not aks_source.is_file():

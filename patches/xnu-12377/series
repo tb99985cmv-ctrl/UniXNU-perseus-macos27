@@ -29,3 +29,4 @@
 26-qcom-usb-debug-console.patch
 27-qcom-usb-debug-worker.patch
 28-keystore-probe-before-launchd.patch
+28b-board-class-registration.patch
